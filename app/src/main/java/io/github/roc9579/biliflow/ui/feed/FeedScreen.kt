@@ -31,7 +31,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -278,12 +278,16 @@ fun FeedScreen(
     ) {
         val w = maxWidth
         val h = maxHeight
+        // 全屏唯一横向基准：顶栏、右侧栏、左下文案与底部进度条共用。
+        // 「左上角按钮左缘 / 文案左缘 / 进度条左顶点」与「右上角按钮右缘 /
+        // 右侧栏按钮右缘 / 进度条时间右缘」因此分别落在同一条竖直基线上。
         val sidePadding = w * 0.038f
-        // 顶栏与右侧栏共用一套控件基准：尺寸、图标、字号、间距都由屏宽同一比例推导
-        val controlSize: Dp = (w * 0.125f).coerceIn(46.dp, 62.dp)
-        val topControlSize: Dp = controlSize * 0.78f
+        // 统一控件基准：左上、右上与右侧四个圆形按钮取原两档直径的中间值
+        // ((1 + 0.78) / 2 = 0.89)，比顶栏原尺寸略大、比右侧栏原尺寸略小；
+        // 所有控件共用同一套尺寸 / 图标 / 字号 / 间距，圆心落在同一条竖直基线上。
+        val rawControlSize: Dp = (w * 0.125f).coerceIn(46.dp, 62.dp)
+        val controlSize: Dp = rawControlSize * 0.89f
         val iconSize = controlSize * 0.48f
-        val topIconSize = topControlSize * 0.48f
         val controlGap = (w * 0.024f).coerceIn(6.dp, 12.dp)
         val controlTextSize = (w.value * 0.034f).coerceIn(12f, 16f).sp
         val captionTextStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -416,9 +420,10 @@ fun FeedScreen(
             }
         }
 
-        // 4. 顶部 Bar（左菜单 / 中来源切换 / 右搜索），全部共用统一控件基准
+        // 4. 顶部 Bar（左菜单 / 中来源切换 / 右搜索）：三个元素等高、垂直居中，
+        //    图标 / 玻璃 / 文字共用统一基准，落在同一水平基线上
         val optionPaddingH = controlGap * 2f
-        val optionPaddingV = controlGap
+        val optionHeight = controlSize
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -430,13 +435,13 @@ fun FeedScreen(
             LiquidGlassSurface(
                 shape = CircleShape,
                 onClick = { showAccountSheet = true },
-                modifier = Modifier.size(topControlSize)
+                modifier = Modifier.size(controlSize)
             ) {
                 Icon(
                     imageVector = Icons.Filled.Menu,
                     contentDescription = "菜单",
                     tint = BiliFlowTokens.TextPrimary,
-                    modifier = Modifier.size(topIconSize)
+                    modifier = Modifier.size(iconSize)
                 )
             }
             // 中间不再有整块玻璃容器，只保留三个选项；仅选中项带独立玻璃
@@ -459,42 +464,45 @@ fun FeedScreen(
                     if (selected) {
                         LiquidGlassSurface(
                             shape = RoundedCornerShape(BiliFlowTokens.Capsule),
-                            highlighted = true
+                            highlighted = true,
+                            // 消费点击，避免穿透到播放器手势层误触发暂停
+                            onClick = { },
+                            modifier = Modifier.height(optionHeight)
                         ) {
                             Box(
-                                modifier = Modifier.padding(
-                                    horizontal = optionPaddingH,
-                                    vertical = optionPaddingV
-                                ),
+                                modifier = Modifier.padding(horizontal = optionPaddingH),
                                 contentAlignment = Alignment.Center
                             ) { label() }
                         }
                     } else {
-                        // 未选中项只有文字，padding 与选中项完全一致避免切换跳动
+                        // 未选中项只有文字，高度与内边距和选中项完全一致避免切换跳动
                         Box(
                             modifier = Modifier
+                                .height(optionHeight)
                                 .clip(RoundedCornerShape(BiliFlowTokens.Capsule))
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
                                 ) { source = option }
-                                .padding(horizontal = optionPaddingH, vertical = optionPaddingV),
+                                .padding(horizontal = optionPaddingH),
                             contentAlignment = Alignment.Center
                         ) { label() }
                     }
                 }
             }
-            // 清晰度档位入口：沿用顶栏统一基准的圆形玻璃与图标尺寸
+            // 右上角还原为搜索按钮：与其它圆形玻璃同尺寸同图标基准，
+            // 右边缘与下方右侧栏圆形按钮右边缘处在同一竖直基线。
+            // 空点击仅消费事件（沿用中心图标弹跳），避免穿透手势层误暂停；搜索功能不在本期范围。
             LiquidGlassSurface(
                 shape = CircleShape,
-                onClick = { showQualityPicker = !showQualityPicker },
-                modifier = Modifier.size(topControlSize)
+                onClick = { },
+                modifier = Modifier.size(controlSize)
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Tune,
-                    contentDescription = "清晰度",
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = "搜索",
                     tint = BiliFlowTokens.TextPrimary,
-                    modifier = Modifier.size(topIconSize)
+                    modifier = Modifier.size(iconSize)
                 )
             }
         }
@@ -510,13 +518,14 @@ fun FeedScreen(
                         indication = null
                     ) { showQualityPicker = false }
             )
+            // 面板改为贴在左下角画质入口的上方，与入口同侧、边距同基准
             LiquidGlassSurface(
                 shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
                 contentPadding = 6.dp,
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(top = h * 0.078f, end = sidePadding)
+                    .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
+                    .padding(start = sidePadding, bottom = h * 0.30f)
             ) {
                 Column(
                     modifier = Modifier
@@ -584,7 +593,7 @@ fun FeedScreen(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .statusBarsPadding()
-                .padding(start = sidePadding + 4.dp, top = h * 0.075f)
+                .padding(start = sidePadding, top = h * 0.075f)
         )
 
         // 5. 右侧竖排互动栏（抖音式：头像 / 点赞 / 评论 / 倍速）
@@ -600,7 +609,10 @@ fun FeedScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(end = sidePadding, bottom = h * 0.105f),
+                    .padding(end = sidePadding, bottom = h * 0.105f)
+                    // 列宽固定为统一按钮直径：四个圆心与右上角搜索按钮圆心、
+                    // 右边缘与进度条时间右缘都落在同一条竖直基线上
+                    .width(controlSize),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(actionGap)
             ) {
@@ -685,9 +697,9 @@ fun FeedScreen(
                         )
                     }
                 }
-                // 倍速：圆形玻璃 + 长按下滑时外圈圆环动画（走满一圈即表示锁定就绪），点击按档位顺序循环切换
+                // 倍速：圆形玻璃 + 长按下滑时内缘圆环动画（走满一圈即表示锁定就绪），点击按档位顺序循环切换
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    val ringMargin = (w * 0.028f).coerceIn(8.dp, 14.dp)
+                    val ringInset = (w * 0.010f).coerceIn(3.dp, 5.dp)
                     val ringStroke = (w * 0.008f).coerceIn(2.dp, 4.dp)
                     val animatedRing by animateFloatAsState(
                         targetValue = lockProgress,
@@ -697,21 +709,11 @@ fun FeedScreen(
                         ),
                         label = "lock ring"
                     )
+                    // 圆环画在玻璃内缘而非外扩，避免这一组撑宽列、破坏圆心对齐
                     Box(
-                        modifier = Modifier.size(controlSize + ringMargin),
+                        modifier = Modifier.size(controlSize),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (lockProgress > 0f) {
-                            Canvas(modifier = Modifier.fillMaxSize().padding(2.dp)) {
-                                drawArc(
-                                    color = if (lockProgress >= 1f) Color.White else BiliFlowTokens.BiliPink,
-                                    startAngle = -90f,
-                                    sweepAngle = 360f * animatedRing.coerceIn(0f, 1f),
-                                    useCenter = false,
-                                    style = Stroke(width = ringStroke.toPx(), cap = StrokeCap.Round)
-                                )
-                            }
-                        }
                         LiquidGlassSurface(
                             shape = CircleShape,
                             onClick = {
@@ -734,6 +736,17 @@ fun FeedScreen(
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center
                             )
+                        }
+                        if (lockProgress > 0f) {
+                            Canvas(modifier = Modifier.fillMaxSize().padding(ringInset)) {
+                                drawArc(
+                                    color = if (lockProgress >= 1f) Color.White else BiliFlowTokens.BiliPink,
+                                    startAngle = -90f,
+                                    sweepAngle = 360f * animatedRing.coerceIn(0f, 1f),
+                                    useCenter = false,
+                                    style = Stroke(width = ringStroke.toPx(), cap = StrokeCap.Round)
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.height(countGap))
@@ -776,8 +789,11 @@ fun FeedScreen(
                     fontSize = 10.sp
                 )
                 Spacer(Modifier.height(h * 0.006f))
-                // 弹幕开关与当前画质独立成行，避免长提示文字换行割裂观感
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                // 弹幕开关与画质调节独立成行：两个等高同款胶囊，间距沿用统一基准
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(controlGap)
+                ) {
                     LiquidGlassSurface(
                         shape = RoundedCornerShape(BiliFlowTokens.Capsule),
                         onClick = { danmakuEnabled = !danmakuEnabled },
@@ -791,14 +807,22 @@ fun FeedScreen(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                         )
                     }
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = "画质 ${
-                            qualityOptions.find { it.qn == currentQn && it.available }?.shortLabel ?: "自动"
-                        }",
-                        color = BiliFlowTokens.TextMuted,
-                        fontSize = 10.sp
-                    )
+                    // 画质调节入口：点一下弹出档位面板（顶栏右侧已还原为搜索按钮）
+                    LiquidGlassSurface(
+                        shape = RoundedCornerShape(BiliFlowTokens.Capsule),
+                        onClick = { showQualityPicker = !showQualityPicker },
+                        highlighted = showQualityPicker
+                    ) {
+                        Text(
+                            text = "画质 ${
+                                qualityOptions.find { it.qn == currentQn && it.available }?.shortLabel ?: "自动"
+                            }",
+                            color = if (showQualityPicker) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
                 }
             }
 
@@ -930,6 +954,9 @@ fun FeedScreen(
             progress = progress,
             onSeek = { controller.seekTo(it) },
             boosted = playbackSpeed != 1f,
+            // 与顶栏、右侧栏、文案共用同一横向基准：左顶点与文案左缘、
+            // 时间右缘与右侧按钮圆右缘分别对齐
+            horizontalPadding = sidePadding,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()

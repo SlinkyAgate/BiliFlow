@@ -47,6 +47,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.roc9579.biliflow.player.PlaybackProgress
@@ -59,6 +60,7 @@ import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
  * - 点击任意位置跳转、横向拖动只预览松手跳转；拖动时轨道加粗 + 白色滑块 + 上方时间气泡
  * - 文字、轨道高度、滑块、气泡尺寸均按屏幕宽度比例自适应，轨道用 weight 占满剩余宽度
  * - boosted 为真时（非 1 倍速播放）已播放层改为横向流动的彩虹渐变，轨道本身不加粗
+ * - horizontalPadding 由外层传入统一横向基准，让轨道左顶点与时间文字右缘对齐其它 UI
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -66,6 +68,7 @@ fun VideoProgressBar(
     progress: PlaybackProgress,
     onSeek: (Long) -> Unit,
     boosted: Boolean = false,
+    horizontalPadding: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
     var dragging by remember { mutableStateOf(false) }
@@ -93,7 +96,8 @@ fun VideoProgressBar(
             .systemGestureExclusion()
     ) {
         val w = maxWidth
-        val sidePadding = w * 0.04f
+        // 与外层顶栏 / 右侧栏 / 文案共用同一横向基准，保证左右端点对齐
+        val sidePadding = horizontalPadding
         val timeFontSize = (w.value * 0.030f).coerceIn(10f, 14f).sp
         val bubbleFontSize = (w.value * 0.046f).coerceIn(15f, 22f).sp
         val timeAreaWidth = (w * 0.30f).coerceIn(104.dp, 150.dp)
