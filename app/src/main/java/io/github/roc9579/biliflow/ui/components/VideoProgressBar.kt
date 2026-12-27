@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -40,9 +41,9 @@ import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 
 /**
  * B 站播放器风格底部进度条：
- * - 左侧「当前时间 / 总时长」，拖动时切换为预览时间
+ * - 右侧「当前时间 / 总时长」，拖动时切换为预览时间
  * - 三层轨道：半透明剩余、已缓冲浅白、已播放 B 站粉
- * - 点击任意位置跳转、横向拖动实时预览并跳转；拖动时轨道加粗 + 白色滑块 + 上方时间气泡
+ * - 点击任意位置跳转、横向拖动只预览松手跳转；拖动时轨道加粗 + 白色滑块 + 上方时间气泡
  * - 文字、轨道高度、滑块、气泡尺寸均按屏幕宽度比例自适应，轨道用 weight 占满剩余宽度
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -80,12 +81,12 @@ fun VideoProgressBar(
         val sidePadding = w * 0.04f
         val timeFontSize = (w.value * 0.030f).coerceIn(10f, 14f).sp
         val bubbleFontSize = (w.value * 0.046f).coerceIn(15f, 22f).sp
-        val timeAreaWidth = (w * 0.22f).coerceIn(76.dp, 120.dp)
+        val timeAreaWidth = (w * 0.30f).coerceIn(104.dp, 150.dp)
         val barHeight = (w * 0.008f).coerceIn(3.dp, 6.dp)
         val activeBarHeight = barHeight * 1.7f
         val trackTouchHeight = (w * 0.075f).coerceIn(28.dp, 40.dp)
         val thumbSize = (w * 0.032f).coerceIn(10.dp, 16.dp)
-        val bubbleOffset = trackTouchHeight * 0.8f
+        val bubbleOffset = trackTouchHeight * 0.6f
         val shownBarHeight = if (dragging) activeBarHeight else barHeight
 
         Row(
@@ -94,24 +95,6 @@ fun VideoProgressBar(
                 .padding(horizontal = sidePadding),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 当前时间 / 总时长（B 站控制栏布局，固定区域避免拖动时轨道抖动）
-            Row(modifier = Modifier.width(timeAreaWidth)) {
-                Text(
-                    text = formatDuration(positionText),
-                    color = if (dragging) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
-                    fontSize = timeFontSize,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1
-                )
-                Text(
-                    text = " / ${formatDuration(duration)}",
-                    color = BiliFlowTokens.TextMuted,
-                    fontSize = timeFontSize,
-                    maxLines = 1
-                )
-            }
-            Spacer(Modifier.width(w * 0.02f))
-
             // 轨道：手势与绘制都在这一层，宽度由 weight 自适应
             BoxWithConstraints(
                 modifier = Modifier
@@ -202,6 +185,28 @@ fun VideoProgressBar(
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
+            }
+
+            Spacer(Modifier.width(w * 0.02f))
+            // 当前时间 / 总时长：固定在轨道右侧，靠右对齐避免拖动时轨道抖动
+            Row(
+                modifier = Modifier.width(timeAreaWidth),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = formatDuration(positionText),
+                    color = if (dragging) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
+                    fontSize = timeFontSize,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
+                Text(
+                    text = " / ${formatDuration(duration)}",
+                    color = BiliFlowTokens.TextMuted,
+                    fontSize = timeFontSize,
+                    maxLines = 1
+                )
             }
         }
     }

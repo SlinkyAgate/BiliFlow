@@ -2,6 +2,7 @@ package io.github.roc9579.biliflow.ui.feed
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -333,21 +335,37 @@ fun FeedScreen(
                 ) {
                     FeedSource.entries.forEach { option ->
                         val selected = option == source
-                        LiquidGlassSurface(
-                            onClick = { source = option },
-                            shape = RoundedCornerShape(BiliFlowTokens.Capsule),
-                            highlighted = selected,
-                            tint = if (selected) BiliFlowTokens.BiliPinkSoft else BiliFlowTokens.Surface,
-                            contentPadding = 6.dp,
-                            modifier = Modifier.padding(horizontal = 2.dp)
-                        ) {
+                        val label: @Composable () -> Unit = {
                             Text(
                                 text = option.label,
                                 color = if (selected) BiliFlowTokens.TextPrimary else BiliFlowTokens.TextMuted,
                                 fontSize = (w.value * 0.033f).coerceIn(12f, 15f).sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
                             )
+                        }
+                        if (selected) {
+                            // 仅当前选中项带独立玻璃背景
+                            LiquidGlassSurface(
+                                shape = RoundedCornerShape(BiliFlowTokens.Capsule),
+                                highlighted = true,
+                                contentPadding = 6.dp,
+                                modifier = Modifier.padding(horizontal = 2.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp),
+                                    contentAlignment = Alignment.Center
+                                ) { label() }
+                            }
+                        } else {
+                            // 未选中项只有文字，padding 与选中项保持一致避免切换跳动
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 2.dp)
+                                    .clip(RoundedCornerShape(BiliFlowTokens.Capsule))
+                                    .clickable { source = option }
+                                    .padding(horizontal = 18.dp, vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) { label() }
                         }
                     }
                 }
@@ -382,7 +400,7 @@ fun FeedScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(end = sidePadding, bottom = h * 0.075f),
+                    .padding(end = sidePadding, bottom = h * 0.105f),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(actionGap)
             ) {
@@ -463,7 +481,7 @@ fun FeedScreen(
                     .navigationBarsPadding()
                     .padding(
                         start = sidePadding,
-                        bottom = h * 0.072f,
+                        bottom = h * 0.105f,
                         end = sidePadding + actionSize + 12.dp
                     )
             ) {
@@ -562,7 +580,8 @@ fun FeedScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = h * 0.006f)
+                // 与屏幕最下方留出一段区域（抖音式），避开系统手势区
+                .padding(bottom = h * 0.030f)
         )
     }
 }
