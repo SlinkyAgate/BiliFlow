@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -69,6 +70,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
+import coil3.compose.AsyncImage
 import io.github.roc9579.biliflow.data.FeedRepository
 import io.github.roc9579.biliflow.data.FeedSource
 import io.github.roc9579.biliflow.data.SampleFeedRepository
@@ -77,6 +79,7 @@ import io.github.roc9579.biliflow.data.model.CommentPage
 import io.github.roc9579.biliflow.data.model.DanmakuItem
 import io.github.roc9579.biliflow.data.model.QualityOption
 import io.github.roc9579.biliflow.data.model.VideoItem
+import io.github.roc9579.biliflow.player.PlaybackProgress
 import io.github.roc9579.biliflow.player.PlaybackState
 import io.github.roc9579.biliflow.player.PlayerController
 import io.github.roc9579.biliflow.player.VideoPlayer
@@ -366,19 +369,11 @@ fun FeedScreen(
             lockThresholdPx = with(density) { (h * 0.055f).toPx() }
         )
 
-        // 1. 分页层直接承载每页画面，由 VerticalPager 原生整页滑动驱动抖音式换页，
-        //    折射层作用于整个 pager 的合成结果，玻璃按钮因此能折射背后的视频画面
+        // 1. 分页层直接承载每页画面与每页 UI，由 VerticalPager 原生整页滑动驱动抖音式换页；
+        //    折射层下移到每页的「视频 + 弹幕」内容层，避免把玻璃控件本身卷进 shader 自折射
         VerticalPager(
             state = pagerState,
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (refractionEffect != null) {
-                        Modifier.graphicsLayer(clip = true, renderEffect = refractionEffect)
-                    } else {
-                        Modifier
-                    }
-                )
+            modifier = Modifier.fillMaxSize()
         ) { page ->
             Box(
                 modifier = Modifier
@@ -395,49 +390,65 @@ fun FeedScreen(
                         )
                     )
             ) {
+                // 每页用自己的视频数据渲染 UI，随 VerticalPager 整页滑走；
+                // 只有顶栏与系统级覆盖层留在屏幕层不动（抖音式切页观感）。
+                val currentVideo = feedItems.getOrNull(page)
+                val isCurrentPage = page == currentPage
 
-                // 单例 PlayerView 只在当前稳定页组合；PiP 时改由最上层小窗专用容器承载
-                if (page == pagerState.settledPage && !pipMode) {
-                    // 按真实宽高比在屏幕内 fit：横屏占满宽度并居中，竖屏尽量大且保持比例不拉伸
-                    val videoAspect = if (videoSize.width > 0 && videoSize.height > 0) {
-                        (videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height)
-                            .coerceIn(0.3f, 4f)
-                    } else {
-                        16f / 9f
-                    }
-                    val fitWidth = minOf(w, h * videoAspect)
-                    val fitHeight = fitWidth / videoAspect
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .size(width = fitWidth, height = fitHeight)
-                    ) {
-                        VideoPlayer(
-                            player = controller.player,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    scaleX = zoom
-                                    scaleY = zoom
-                                }
+                // 折射层只包住「视频画面 + 弹幕」内容层：玻璃控件在其外，
+                // AGSL shader 只折射背后的画面，不会自折射玻璃自身
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (refractionEffect != null) {
+                                Modifier.graphicsLayer(clip = true, renderEffect = refractionEffect)
+                            } else Modifier
                         )
-                    }
-
-                    // 弹幕区上移到「视频画面顶边之上」的黑边里，固定 4 行、不遮挡画面：
-                    // 与画面共用 Center 坐标系，底边始终贴在画面顶边上方 zoneGap 处。
-                    val laneHeight = (w * 0.062f).coerceIn(22.dp, 28.dp)
-                    val zoneGap = 6.dp
-                    // 竖屏长视频上方黑边不足时，压缩到「顶栏 / 状态标签之下 ~ 画面顶边」的可用高度
-                    val upperLetterbox = (h - fitHeight) * 0.5f
-                    val zoneHeight = minOf(
-                        laneHeight * 4,
-                        (upperLetterbox - h * 0.16f - zoneGap).coerceAtLeast(0.dp)
-                    )
-                    if (zoneHeight > 0.dp) {
+                ) {
+                    // 单例 PlayerView 只在当前稳定页组合；PiP 时改由最上层小窗专用容器承载
+                    if (page == pagerState.settledPage && !pipMode) {
+                        // 按真实宽高比在屏幕内 fit：横屏占满宽度并居中，竖屏尽量大且保持比例不拉伸
+                        val videoAspect = if (videoSize.width > 0 && videoSize.height > 0) {
+                            (videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height)
+                                .coerceIn(0.3f, 4f)
+                        } else {
+                            16f / 9f
+                        }
+                        val fitWidth = minOf(w, h * videoAspect)
+                        val fitHeight = fitWidth / videoAspect
                         Box(
                             modifier = Modifier
                                 .align(Alignment.Center)
-                                .offset(y = -(fitHeight * 0.5f + zoneGap + zoneHeight * 0.5f))
+                                .size(width = fitWidth, height = fitHeight)
+                        ) {
+                            VideoPlayer(
+                                player = controller.player,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleX = zoom
+                                        scaleY = zoom
+                                    }
+                            )
+                        }
+
+                        // 弹幕区固定在「视频画面顶边之上」的黑边里，4 行完整高度始终不被压扁：
+                        // 与画面共用 Center 坐标系。黑边充足时底边贴在画面顶边上方 zoneGap；
+                        // 竖屏长视频黑边不足时区域自动向下扩宽（顶边停在上栏之下、底部落进画面上沿），
+                        // 4 行仍有完整空间，柔和渐变浮层叠在画面上沿也不显突兀。
+                        val laneHeight = (w * 0.062f).coerceIn(22.dp, 28.dp)
+                        val zoneGap = 6.dp
+                        val zoneHeight = laneHeight * 4
+                        // 区域中心相对屏幕中心向上的偏移：理想值让底边贴画面顶边，
+                        // 上限让顶边不高于 h*0.16（顶栏与状态标签之下），不足时自动扩宽
+                        val idealCenterOffset = fitHeight * 0.5f + zoneGap + zoneHeight * 0.5f
+                        val maxCenterOffset = h * 0.5f - h * 0.16f - zoneHeight * 0.5f
+                        val centerOffset = minOf(idealCenterOffset, maxCenterOffset)
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .offset(y = -centerOffset)
                                 .fillMaxWidth()
                                 .height(zoneHeight)
                         ) {
@@ -450,10 +461,405 @@ fun FeedScreen(
                             )
                         }
                     }
+
                 }
 
-                // 透明手势层置于本页最上方
+                // 手势层置于本页 UI 之下：UI 控件声明在其后，命中时消费点击不误触暂停
                 Box(modifier = Modifier.fillMaxSize().then(gestureModifier))
+
+                // 4b. 清晰度档位面板：档位完全来自 playurl 的 support_formats，
+                //     只有本次响应实际下发视频流的档位可点，切档后从当前进度续播。
+                //     面板贴着画质入口「正上方」弹出，压住文案不做避让；玻璃改为不透明实底，
+                //     并提到最上层（左下文案声明在其后，默认会盖住面板），避免文字互相重叠。
+                if (isCurrentPage && showQualityPicker && qualityAnchor != Rect.Zero && rootRect != Rect.Zero) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(1f)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { showQualityPicker = false }
+                    )
+                    val anchorLeft = with(density) { (qualityAnchor.left - rootRect.left).toDp() }
+                    val anchorTop = with(density) { (qualityAnchor.top - rootRect.top).toDp() }
+                    // 外层 Box 底边固定在「入口顶边 - 6dp」，内容高度自适应向上生长，
+                    // 因此无需预先测量面板高度即可稳定贴在入口正上方。
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .zIndex(1f)
+                            .padding(start = anchorLeft, bottom = h - anchorTop + 6.dp)
+                    ) {
+                        LiquidGlassSurface(
+                            shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
+                            opaque = true,
+                            contentPadding = 6.dp
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .width(w * 0.36f)
+                                    .clip(RoundedCornerShape(BiliFlowTokens.CornerMedium * 0.7f))
+                                    .background(BiliFlowTokens.Background.copy(alpha = 0.97f))
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "清晰度",
+                                    color = BiliFlowTokens.TextMuted,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(start = 8.dp, bottom = 2.dp)
+                                )
+                                if (qualityOptions.isEmpty()) {
+                                    Text(
+                                        text = "当前视频暂无可选档位",
+                                        color = BiliFlowTokens.TextPrimary,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                                    )
+                                }
+                                qualityOptions.forEach { option ->
+                                    val selected = option.available && option.qn == currentQn
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(BiliFlowTokens.Capsule))
+                                            .then(
+                                                if (option.available) {
+                                                    Modifier.clickable(
+                                                        interactionSource = remember { MutableInteractionSource() },
+                                                        indication = null
+                                                    ) { switchQuality(option.qn) }
+                                                } else Modifier
+                                            )
+                                            .background(
+                                                if (selected) BiliFlowTokens.BiliPink.copy(alpha = 0.30f)
+                                                else Color.Transparent
+                                            )
+                                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        Text(
+                                            text = if (option.available) option.label else "${option.shortLabel} · 需登录",
+                                            color = when {
+                                                !option.available -> BiliFlowTokens.TextMuted
+                                                selected -> BiliFlowTokens.BiliPink
+                                                else -> BiliFlowTokens.TextPrimary
+                                            },
+                                            // 不可用档位带上「需登录」后缀，略收字号保持单行，
+                                            // 避免面板被换行撑高、多遮挡一块画面
+                                            fontSize = if (option.available) 12.sp else 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (currentVideo != null) {
+                    val liked = likedIds.contains(currentVideo.id)
+                    // 四个按钮统一「圆形玻璃 + 计数占位」的组结构，组间等距；
+                    // 计数占位把点赞/评论底下的数字也算进间距基准，四个圆心因此严格等距
+                    // 组间距取上一版（约 10dp）与当前版（约 21dp）之间的中间值，约 16dp
+                    val actionGap = (h * 0.020f).coerceIn(12.dp, 20.dp)
+                    val countGap = controlGap * 0.5f
+                    val countSlotHeight = (h * 0.020f).coerceIn(14.dp, 20.dp)
+                    // 右侧栏整体下移：最底部倍速按钮圆心与左下「弹幕 / 画质」胶囊中心同水平基线。
+                    // 真机 1080×2400 实测原差约 71px ≈ h * 0.031（末组计数占位造成的抬高量）。
+                    val railShift = h * 0.031f
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .navigationBarsPadding()
+                            .padding(end = sidePadding, bottom = contentBottom - railShift)
+                            // 列宽固定为统一按钮直径：四个圆心与右上角搜索按钮圆心、
+                            // 右边缘与进度条时间右缘都落在同一条竖直基线上
+                            .width(controlSize),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(actionGap)
+                    ) {
+                        // 头像（计数位留空，保持组高一致）
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            LiquidGlassSurface(
+                                shape = CircleShape,
+                                // 空点击消费事件，避免穿透到手势层误触发暂停
+                                onClick = { },
+                                onBounds = { if (isCurrentPage) updateGlassRect(1, it) },
+                                modifier = Modifier.size(controlSize)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    // 头像加载中 / 失败 / 离线示例无头像时露出作者首字兜底
+                                    Text(
+                                        text = currentVideo?.author?.take(1) ?: "B",
+                                        color = BiliFlowTokens.TextPrimary,
+                                        fontSize = (controlSize.value * 0.42f).sp,
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    val avatar = currentVideo?.authorAvatar.orEmpty()
+                                    if (avatar.isNotBlank()) {
+                                        AsyncImage(
+                                            model = avatar,
+                                            contentDescription = "作者头像",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(controlSize * 0.86f)
+                                                .clip(CircleShape)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(countGap))
+                            Spacer(Modifier.height(countSlotHeight))
+                        }
+                        // 点赞
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            LiquidGlassSurface(
+                                shape = CircleShape,
+                                onClick = {
+                                    val videoId = currentVideo.id
+                                    val nextLiked = !liked
+                                    // 乐观更新；未登录或接口失败时回滚并给出提示
+                                    likedIds = if (nextLiked) likedIds + videoId else likedIds - videoId
+                                    scope.launch {
+                                        try {
+                                            activeRepository.like(currentVideo, nextLiked)
+                                        } catch (e: Exception) {
+                                            notice = e.message ?: "点赞失败"
+                                            likedIds = if (nextLiked) likedIds - videoId else likedIds + videoId
+                                        }
+                                    }
+                                },
+                                highlighted = liked,
+                                onBounds = { if (isCurrentPage) updateGlassRect(2, it) },
+                                modifier = Modifier.size(controlSize)
+                            ) {
+                                Icon(
+                                    imageVector = if (liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                    contentDescription = "点赞",
+                                    tint = if (liked) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
+                                    modifier = Modifier.size(iconSize)
+                                )
+                            }
+                            Spacer(Modifier.height(countGap))
+                            Box(modifier = Modifier.height(countSlotHeight), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = formatCount(currentVideo.likeCount + if (liked) 1 else 0),
+                                    style = countStyle
+                                )
+                            }
+                        }
+                        // 评论
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            LiquidGlassSurface(
+                                shape = CircleShape,
+                                onClick = { showComments = true },
+                                onBounds = { if (isCurrentPage) updateGlassRect(3, it) },
+                                modifier = Modifier.size(controlSize)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Comment,
+                                    contentDescription = "评论",
+                                    tint = BiliFlowTokens.TextPrimary,
+                                    modifier = Modifier.size(iconSize)
+                                )
+                            }
+                            Spacer(Modifier.height(countGap))
+                            Box(modifier = Modifier.height(countSlotHeight), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = formatCount(
+                                        currentVideo.commentCount + (localComments[currentVideo.id]?.size ?: 0)
+                                    ),
+                                    style = countStyle
+                                )
+                            }
+                        }
+                        // 倍速：圆形玻璃 + 长按下滑时内缘圆环动画（走满一圈即表示锁定就绪），点击按档位顺序循环切换
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            val ringInset = (w * 0.010f).coerceIn(3.dp, 5.dp)
+                            val ringStroke = (w * 0.008f).coerceIn(2.dp, 4.dp)
+                            val animatedRing by animateFloatAsState(
+                                targetValue = lockProgress,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMedium
+                                ),
+                                label = "lock ring"
+                            )
+                            // 圆环画在玻璃内缘而非外扩，避免这一组撑宽列、破坏圆心对齐
+                            Box(
+                                modifier = Modifier.size(controlSize),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                LiquidGlassSurface(
+                                    shape = CircleShape,
+                                    onClick = {
+                                        // 不做展开面板，直接按 0.75 → 1 → 1.25 → 1.5 → 2 → 3 循环切换
+                                        val nextIndex = SpeedOptions
+                                            .indexOfFirst { it >= playbackSpeed - 0.01f }
+                                            .let { if (it == -1) 0 else (it + 1) % SpeedOptions.size }
+                                        speedLocked = false
+                                        restoreOnLongPress = false
+                                        playbackSpeed = SpeedOptions[nextIndex]
+                                    },
+                                    highlighted = playbackSpeed != 1f || speedLocked,
+                                    onBounds = { if (isCurrentPage) updateGlassRect(4, it) },
+                                    modifier = Modifier.size(controlSize)
+                                ) {
+                                    Text(
+                                        text = "${formatSpeed(playbackSpeed)}x",
+                                        color = if (playbackSpeed == 1f) BiliFlowTokens.TextPrimary else BiliFlowTokens.BiliPink,
+                                        fontSize = controlTextSize,
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                                if (lockProgress > 0f) {
+                                    Canvas(modifier = Modifier.fillMaxSize().padding(ringInset)) {
+                                        drawArc(
+                                            color = if (lockProgress >= 1f) Color.White else BiliFlowTokens.BiliPink,
+                                            startAngle = -90f,
+                                            sweepAngle = 360f * animatedRing.coerceIn(0f, 1f),
+                                            useCenter = false,
+                                            style = Stroke(width = ringStroke.toPx(), cap = StrokeCap.Round)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(countGap))
+                            Spacer(Modifier.height(countSlotHeight))
+                        }
+                    }
+
+                    // 6. 左下作者与文案（抖音式直接压在画面上，不加大卡片）
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .navigationBarsPadding()
+                            .padding(
+                                start = sidePadding,
+                                bottom = contentBottom,
+                                end = sidePadding + controlSize + controlGap
+                            )
+                    ) {
+                        Text(text = "@${currentVideo.author}", style = authorStyle)
+                        Spacer(Modifier.height(h * 0.008f))
+                        Text(text = currentVideo.title, style = captionTextStyle, maxLines = 2)
+                        Spacer(Modifier.height(h * 0.010f))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.MusicNote,
+                                contentDescription = null,
+                                tint = BiliFlowTokens.TextPrimary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(Modifier.padding(horizontal = 4.dp))
+                            Text(
+                                text = "BiliFlow · 示例音频",
+                                style = countStyle.copy(shadow = Shadow(Color.Black.copy(alpha = 0.6f), blurRadius = 3f))
+                            )
+                        }
+                        // 手势提示文案已移除，留白由下方胶囊行与进度条上移补齐
+                        Spacer(Modifier.height(h * 0.010f))
+                        // 弹幕开关与画质调节独立成行：两个等高同款胶囊，间距沿用统一基准
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(controlGap)
+                        ) {
+                            LiquidGlassSurface(
+                                shape = RoundedCornerShape(BiliFlowTokens.Capsule),
+                                onClick = { danmakuEnabled = !danmakuEnabled },
+                                highlighted = danmakuEnabled
+                            ) {
+                                Text(
+                                    text = if (danmakuEnabled) "弹幕 开" else "弹幕 关",
+                                    color = if (danmakuEnabled) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                )
+                            }
+                            // 画质调节入口：点一下弹出档位面板（顶栏右侧已还原为搜索按钮）
+                            LiquidGlassSurface(
+                                shape = RoundedCornerShape(BiliFlowTokens.Capsule),
+                                onClick = { showQualityPicker = !showQualityPicker },
+                                highlighted = showQualityPicker,
+                                // 记录入口实际位置，供面板贴在其正上方
+                                onBounds = { if (isCurrentPage && qualityAnchor != it) qualityAnchor = it }
+                            ) {
+                                Text(
+                                    text = "画质 ${
+                                        qualityOptions.find { it.qn == currentQn && it.available }?.shortLabel ?: "自动"
+                                    }",
+                                    color = if (showQualityPicker) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+
+                }
+
+                if (isCurrentPage) {
+                    // 7. 播放状态提示（仅当前页，随页一起滑动）：暂停时中央改为圆形透明玻璃 + 三角播放按钮（可点击恢复）
+                    when (playbackState) {
+                        PlaybackState.Paused -> {
+                            // 圆形玻璃收小、三角图标放大，让图标与底圆的比例更协调
+                            val playButtonSize = (w * 0.14f).coerceIn(48.dp, 62.dp)
+                            LiquidGlassSurface(
+                                shape = CircleShape,
+                                onClick = { controller.togglePlay() },
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .size(playButtonSize)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = "播放",
+                                    tint = BiliFlowTokens.TextPrimary,
+                                    modifier = Modifier.size(playButtonSize * 0.60f)
+                                )
+                            }
+                        }
+                        PlaybackState.Buffering, PlaybackState.Loading -> {
+                            LiquidGlassSurface(
+                                shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
+                                contentPadding = 8.dp,
+                                modifier = Modifier.align(Alignment.Center)
+                            ) {
+                                Text(text = "缓冲中", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
+                            }
+                        }
+                        is PlaybackState.Error -> Text(
+                            text = "播放失败：${(playbackState as PlaybackState.Error).message}",
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 12.sp,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                        else -> Unit
+                    }
+                }
+
+                // 10. 底部 B 站风格进度条（时间 / 缓冲 / 点击与拖动跳转）
+                VideoProgressBar(
+                    progress = if (isCurrentPage) progress else PlaybackProgress(),
+                    onSeek = { controller.seekTo(it) },
+                    boosted = isCurrentPage && playbackSpeed != 1f,
+                    // 与顶栏、右侧栏、文案共用同一横向基准：左顶点与文案左缘、
+                    // 时间右缘与右侧按钮圆右缘分别对齐
+                    horizontalPadding = sidePadding,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        // 与屏幕最下方留出一段区域（抖音式），避开系统手势区
+                        .padding(bottom = h * 0.030f)
+                )
             }
         }
 
@@ -501,7 +907,7 @@ fun FeedScreen(
                     if (selected) {
                         LiquidGlassSurface(
                             shape = RoundedCornerShape(BiliFlowTokens.Capsule),
-                            highlighted = true,
+                            // 选中项仍保留独立玻璃背景，但只用正常透明玻璃，不做红色高亮
                             // 消费点击，避免穿透到播放器手势层误触发暂停
                             onClick = { },
                             modifier = Modifier.height(optionHeight)
@@ -544,98 +950,6 @@ fun FeedScreen(
             }
         }
 
-        // 4b. 清晰度档位面板：档位完全来自 playurl 的 support_formats，
-        //     只有本次响应实际下发视频流的档位可点，切档后从当前进度续播。
-        //     面板贴着画质入口「正上方」弹出，压住文案不做避让；玻璃改为不透明实底，
-        //     并提到最上层（左下文案声明在其后，默认会盖住面板），避免文字互相重叠。
-        if (showQualityPicker && qualityAnchor != Rect.Zero && rootRect != Rect.Zero) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(1f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { showQualityPicker = false }
-            )
-            val anchorLeft = with(density) { (qualityAnchor.left - rootRect.left).toDp() }
-            val anchorTop = with(density) { (qualityAnchor.top - rootRect.top).toDp() }
-            // 外层 Box 底边固定在「入口顶边 - 6dp」，内容高度自适应向上生长，
-            // 因此无需预先测量面板高度即可稳定贴在入口正上方。
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .zIndex(1f)
-                    .padding(start = anchorLeft, bottom = h - anchorTop + 6.dp)
-            ) {
-                LiquidGlassSurface(
-                    shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
-                    opaque = true,
-                    contentPadding = 6.dp
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .width(w * 0.36f)
-                            .clip(RoundedCornerShape(BiliFlowTokens.CornerMedium * 0.7f))
-                            .background(BiliFlowTokens.Background.copy(alpha = 0.97f))
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = "清晰度",
-                            color = BiliFlowTokens.TextMuted,
-                            fontSize = 11.sp,
-                            modifier = Modifier.padding(start = 8.dp, bottom = 2.dp)
-                        )
-                        if (qualityOptions.isEmpty()) {
-                            Text(
-                                text = "当前视频暂无可选档位",
-                                color = BiliFlowTokens.TextPrimary,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
-                            )
-                        }
-                        qualityOptions.forEach { option ->
-                            val selected = option.available && option.qn == currentQn
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(BiliFlowTokens.Capsule))
-                                    .then(
-                                        if (option.available) {
-                                            Modifier.clickable(
-                                                interactionSource = remember { MutableInteractionSource() },
-                                                indication = null
-                                            ) { switchQuality(option.qn) }
-                                        } else Modifier
-                                    )
-                                    .background(
-                                        if (selected) BiliFlowTokens.BiliPink.copy(alpha = 0.30f)
-                                        else Color.Transparent
-                                    )
-                                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                Text(
-                                    text = if (option.available) option.label else "${option.shortLabel} · 需登录",
-                                    color = when {
-                                        !option.available -> BiliFlowTokens.TextMuted
-                                        selected -> BiliFlowTokens.BiliPink
-                                        else -> BiliFlowTokens.TextPrimary
-                                    },
-                                    // 不可用档位带上「需登录」后缀，略收字号保持单行，
-                                    // 避免面板被换行撑高、多遮挡一块画面
-                                    fontSize = if (option.available) 12.sp else 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
 
         Text(
             text = if (activeRepository === fallbackRepository) "M3 · 离线示例" else "M3 · 实时内容",
@@ -647,236 +961,8 @@ fun FeedScreen(
                 .padding(start = sidePadding, top = h * 0.075f)
         )
 
-        // 5. 右侧竖排互动栏（抖音式：头像 / 点赞 / 评论 / 倍速）
+        // 评论区：由右侧评论按钮或双击手势唤起（覆盖层，不随页滑动）
         if (currentVideo != null) {
-            val liked = likedIds.contains(currentVideo.id)
-            // 四个按钮统一「圆形玻璃 + 计数占位」的组结构，组间等距；
-            // 计数占位把点赞/评论底下的数字也算进间距基准，四个圆心因此严格等距
-            // 组间距取上一版（约 10dp）与当前版（约 21dp）之间的中间值，约 16dp
-            val actionGap = (h * 0.020f).coerceIn(12.dp, 20.dp)
-            val countGap = controlGap * 0.5f
-            val countSlotHeight = (h * 0.020f).coerceIn(14.dp, 20.dp)
-            // 右侧栏整体下移：最底部倍速按钮圆心与左下「弹幕 / 画质」胶囊中心同水平基线。
-            // 真机 1080×2400 实测原差约 71px ≈ h * 0.031（末组计数占位造成的抬高量）。
-            val railShift = h * 0.031f
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = sidePadding, bottom = contentBottom - railShift)
-                    // 列宽固定为统一按钮直径：四个圆心与右上角搜索按钮圆心、
-                    // 右边缘与进度条时间右缘都落在同一条竖直基线上
-                    .width(controlSize),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(actionGap)
-            ) {
-                // 头像（计数位留空，保持组高一致）
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    LiquidGlassSurface(
-                        shape = CircleShape,
-                        highlighted = true,
-                        onBounds = { updateGlassRect(1, it) },
-                        modifier = Modifier.size(controlSize)
-                    ) {
-                        Text(
-                            text = "B",
-                            color = BiliFlowTokens.BiliPink,
-                            fontSize = (controlSize.value * 0.42f).sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                    Spacer(Modifier.height(countGap))
-                    Spacer(Modifier.height(countSlotHeight))
-                }
-                // 点赞
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    LiquidGlassSurface(
-                        shape = CircleShape,
-                        onClick = {
-                            val videoId = currentVideo.id
-                            val nextLiked = !liked
-                            // 乐观更新；未登录或接口失败时回滚并给出提示
-                            likedIds = if (nextLiked) likedIds + videoId else likedIds - videoId
-                            scope.launch {
-                                try {
-                                    activeRepository.like(currentVideo, nextLiked)
-                                } catch (e: Exception) {
-                                    notice = e.message ?: "点赞失败"
-                                    likedIds = if (nextLiked) likedIds - videoId else likedIds + videoId
-                                }
-                            }
-                        },
-                        highlighted = liked,
-                        onBounds = { updateGlassRect(2, it) },
-                        modifier = Modifier.size(controlSize)
-                    ) {
-                        Icon(
-                            imageVector = if (liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                            contentDescription = "点赞",
-                            tint = if (liked) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
-                            modifier = Modifier.size(iconSize)
-                        )
-                    }
-                    Spacer(Modifier.height(countGap))
-                    Box(modifier = Modifier.height(countSlotHeight), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = formatCount(currentVideo.likeCount + if (liked) 1 else 0),
-                            style = countStyle
-                        )
-                    }
-                }
-                // 评论
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    LiquidGlassSurface(
-                        shape = CircleShape,
-                        onClick = { showComments = true },
-                        onBounds = { updateGlassRect(3, it) },
-                        modifier = Modifier.size(controlSize)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Comment,
-                            contentDescription = "评论",
-                            tint = BiliFlowTokens.TextPrimary,
-                            modifier = Modifier.size(iconSize)
-                        )
-                    }
-                    Spacer(Modifier.height(countGap))
-                    Box(modifier = Modifier.height(countSlotHeight), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = formatCount(
-                                currentVideo.commentCount + (localComments[currentVideo.id]?.size ?: 0)
-                            ),
-                            style = countStyle
-                        )
-                    }
-                }
-                // 倍速：圆形玻璃 + 长按下滑时内缘圆环动画（走满一圈即表示锁定就绪），点击按档位顺序循环切换
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    val ringInset = (w * 0.010f).coerceIn(3.dp, 5.dp)
-                    val ringStroke = (w * 0.008f).coerceIn(2.dp, 4.dp)
-                    val animatedRing by animateFloatAsState(
-                        targetValue = lockProgress,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        ),
-                        label = "lock ring"
-                    )
-                    // 圆环画在玻璃内缘而非外扩，避免这一组撑宽列、破坏圆心对齐
-                    Box(
-                        modifier = Modifier.size(controlSize),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        LiquidGlassSurface(
-                            shape = CircleShape,
-                            onClick = {
-                                // 不做展开面板，直接按 0.75 → 1 → 1.25 → 1.5 → 2 → 3 循环切换
-                                val nextIndex = SpeedOptions
-                                    .indexOfFirst { it >= playbackSpeed - 0.01f }
-                                    .let { if (it == -1) 0 else (it + 1) % SpeedOptions.size }
-                                speedLocked = false
-                                restoreOnLongPress = false
-                                playbackSpeed = SpeedOptions[nextIndex]
-                            },
-                            highlighted = playbackSpeed != 1f || speedLocked,
-                            onBounds = { updateGlassRect(4, it) },
-                            modifier = Modifier.size(controlSize)
-                        ) {
-                            Text(
-                                text = "${formatSpeed(playbackSpeed)}x",
-                                color = if (playbackSpeed == 1f) BiliFlowTokens.TextPrimary else BiliFlowTokens.BiliPink,
-                                fontSize = controlTextSize,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                        if (lockProgress > 0f) {
-                            Canvas(modifier = Modifier.fillMaxSize().padding(ringInset)) {
-                                drawArc(
-                                    color = if (lockProgress >= 1f) Color.White else BiliFlowTokens.BiliPink,
-                                    startAngle = -90f,
-                                    sweepAngle = 360f * animatedRing.coerceIn(0f, 1f),
-                                    useCenter = false,
-                                    style = Stroke(width = ringStroke.toPx(), cap = StrokeCap.Round)
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(countGap))
-                    Spacer(Modifier.height(countSlotHeight))
-                }
-            }
-
-            // 6. 左下作者与文案（抖音式直接压在画面上，不加大卡片）
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .navigationBarsPadding()
-                    .padding(
-                        start = sidePadding,
-                        bottom = contentBottom,
-                        end = sidePadding + controlSize + controlGap
-                    )
-            ) {
-                Text(text = "@${currentVideo.author}", style = authorStyle)
-                Spacer(Modifier.height(h * 0.008f))
-                Text(text = currentVideo.title, style = captionTextStyle, maxLines = 2)
-                Spacer(Modifier.height(h * 0.010f))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Filled.MusicNote,
-                        contentDescription = null,
-                        tint = BiliFlowTokens.TextPrimary,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Spacer(Modifier.padding(horizontal = 4.dp))
-                    Text(
-                        text = "BiliFlow · 示例音频",
-                        style = countStyle.copy(shadow = Shadow(Color.Black.copy(alpha = 0.6f), blurRadius = 3f))
-                    )
-                }
-                // 手势提示文案已移除，留白由下方胶囊行与进度条上移补齐
-                Spacer(Modifier.height(h * 0.010f))
-                // 弹幕开关与画质调节独立成行：两个等高同款胶囊，间距沿用统一基准
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(controlGap)
-                ) {
-                    LiquidGlassSurface(
-                        shape = RoundedCornerShape(BiliFlowTokens.Capsule),
-                        onClick = { danmakuEnabled = !danmakuEnabled },
-                        highlighted = danmakuEnabled
-                    ) {
-                        Text(
-                            text = if (danmakuEnabled) "弹幕 开" else "弹幕 关",
-                            color = if (danmakuEnabled) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                        )
-                    }
-                    // 画质调节入口：点一下弹出档位面板（顶栏右侧已还原为搜索按钮）
-                    LiquidGlassSurface(
-                        shape = RoundedCornerShape(BiliFlowTokens.Capsule),
-                        onClick = { showQualityPicker = !showQualityPicker },
-                        highlighted = showQualityPicker,
-                        // 记录入口实际位置，供面板贴在其正上方
-                        onBounds = { if (qualityAnchor != it) qualityAnchor = it }
-                    ) {
-                        Text(
-                            text = "画质 ${
-                                qualityOptions.find { it.qn == currentQn && it.available }?.shortLabel ?: "自动"
-                            }",
-                            color = if (showQualityPicker) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                        )
-                    }
-                }
-            }
-
             if (showComments) {
                 val commentPage by produceState(
                     initialValue = CommentPage(emptyList()),
@@ -915,43 +1001,6 @@ fun FeedScreen(
             }
         }
 
-        // 7. 播放状态提示：暂停时中央改为圆形透明玻璃 + 三角播放按钮（可点击恢复）
-        when (playbackState) {
-            PlaybackState.Paused -> {
-                // 圆形玻璃收小、三角图标放大，让图标与底圆的比例更协调
-                val playButtonSize = (w * 0.14f).coerceIn(48.dp, 62.dp)
-                LiquidGlassSurface(
-                    shape = CircleShape,
-                    onClick = { controller.togglePlay() },
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(playButtonSize)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = "播放",
-                        tint = BiliFlowTokens.TextPrimary,
-                        modifier = Modifier.size(playButtonSize * 0.60f)
-                    )
-                }
-            }
-            PlaybackState.Buffering, PlaybackState.Loading -> {
-                LiquidGlassSurface(
-                    shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
-                    contentPadding = 8.dp,
-                    modifier = Modifier.align(Alignment.Center)
-                ) {
-                    Text(text = "缓冲中", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
-                }
-            }
-            is PlaybackState.Error -> Text(
-                text = "播放失败：${(playbackState as PlaybackState.Error).message}",
-                color = MaterialTheme.colorScheme.error,
-                fontSize = 12.sp,
-                modifier = Modifier.align(Alignment.Center)
-            )
-            else -> Unit
-        }
 
         // 8. 数据源状态提示（降级 / 登录 / 风控拦截），数秒后自动消失，点击可立即关闭
         LaunchedEffect(notice) {
@@ -1000,20 +1049,6 @@ fun FeedScreen(
             }
         }
 
-        // 10. 底部 B 站风格进度条（时间 / 缓冲 / 点击与拖动跳转）
-        VideoProgressBar(
-            progress = progress,
-            onSeek = { controller.seekTo(it) },
-            boosted = playbackSpeed != 1f,
-            // 与顶栏、右侧栏、文案共用同一横向基准：左顶点与文案左缘、
-            // 时间右缘与右侧按钮圆右缘分别对齐
-            horizontalPadding = sidePadding,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                // 与屏幕最下方留出一段区域（抖音式），避开系统手势区
-                .padding(bottom = h * 0.030f)
-        )
 
         // 11. 账号面板（扫码 / Cookie 导入 / 凭据管理），由顶栏左侧菜单入口唤起
         if (showAccountSheet) {
