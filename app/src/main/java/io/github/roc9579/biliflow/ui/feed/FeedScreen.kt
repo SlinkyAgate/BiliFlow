@@ -43,13 +43,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -63,6 +66,7 @@ import io.github.roc9579.biliflow.player.PlayerController
 import io.github.roc9579.biliflow.player.VideoPlayer
 import io.github.roc9579.biliflow.player.loadCoverFrame
 import io.github.roc9579.biliflow.ui.components.LiquidGlassSurface
+import io.github.roc9579.biliflow.ui.components.rememberGlassRefractionEffect
 import io.github.roc9579.biliflow.ui.components.VideoProgressBar
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +97,13 @@ fun FeedScreen(
     var likedIds by remember { mutableStateOf(emptySet<String>()) }
     var showComments by remember { mutableStateOf(false) }
     var localComments by remember { mutableStateOf(emptyMap<String, List<CommentItem>>()) }
+    var glassRects by remember { mutableStateOf(List(6) { Rect.Zero }) }
+
+    fun updateGlassRect(index: Int, rect: Rect) {
+        if (glassRects[index] != rect) {
+            glassRects = glassRects.toMutableList().also { it[index] = rect }
+        }
+    }
 
     val coverBitmap by produceState<ImageBitmap?>(initialValue = null, currentVideo?.id) {
         value = currentVideo?.localResId?.let { resId ->
@@ -147,38 +158,59 @@ fun FeedScreen(
             color = BiliFlowTokens.TextPrimary,
             fontWeight = FontWeight.Medium
         )
+        val density = LocalDensity.current
+        val refractionEdgePx = with(density) { (w * 0.065f).toPx() }
+        val refractionStrengthPx = with(density) { (w * 0.032f).toPx() }
+        val refractionEffect = rememberGlassRefractionEffect(
+            rects = glassRects,
+            edgePx = refractionEdgePx,
+            strengthPx = refractionStrengthPx
+        )
 
-        // 1. 模糊底 + 上下渐变压暗，保证文字可读
-        coverBitmap?.let { bitmap ->
-            Image(
-                bitmap = bitmap,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().blur(28.dp)
-            )
-        }
+        // 1. 模糊底 + 上下渐变压暗，并施加玻璃边缘透镜折射
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            BiliFlowTokens.Background.copy(alpha = 0.48f),
-                            BiliFlowTokens.Background.copy(alpha = 0.32f),
-                            Color.Black.copy(alpha = 0.62f)
+                .then(
+                    if (refractionEffect != null) {
+                        Modifier.graphicsLayer(clip = true, renderEffect = refractionEffect)
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
+            coverBitmap?.let { bitmap ->
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                BiliFlowTokens.Background.copy(alpha = 0.34f),
+                                BiliFlowTokens.Background.copy(alpha = 0.22f),
+                                Color.Black.copy(alpha = 0.58f)
+                            )
                         )
                     )
-                )
-        )
+            )
 
-        // 2. 横屏视频：16:9 完整画面居中，不硬裁切
-        Box(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-        ) {
-            VideoPlayer(player = controller.player, modifier = Modifier.fillMaxSize())
+            // 2. 横屏视频：16:9 完整画面居中，不硬裁切；与模糊底同处折射层，
+            //    让玻璃按钮能真实折射其背后的视频画面
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+            ) {
+                VideoPlayer(player = controller.player, modifier = Modifier.fillMaxSize())
+            }
         }
 
         // 3. 透明分页层承载上下滑与单击/双击手势
@@ -222,6 +254,7 @@ fun FeedScreen(
             LiquidGlassSurface(
                 shape = RoundedCornerShape(BiliFlowTokens.Capsule),
                 contentPadding = 4.dp,
+                onBounds = { updateGlassRect(0, it) },
                 modifier = Modifier.weight(1f)
             ) {
                 Row(
@@ -286,6 +319,7 @@ fun FeedScreen(
                 LiquidGlassSurface(
                     shape = CircleShape,
                     highlighted = true,
+                    onBounds = { updateGlassRect(1, it) },
                     modifier = Modifier.size(actionSize)
                 ) {
                     Text(
@@ -299,6 +333,7 @@ fun FeedScreen(
                     shape = CircleShape,
                     onClick = { likedIds = likedIds + currentVideo.id },
                     highlighted = liked,
+                    onBounds = { updateGlassRect(2, it) },
                     modifier = Modifier.size(actionSize)
                 ) {
                     Icon(
@@ -315,6 +350,7 @@ fun FeedScreen(
                 LiquidGlassSurface(
                     shape = CircleShape,
                     onClick = { showComments = true },
+                    onBounds = { updateGlassRect(3, it) },
                     modifier = Modifier.size(actionSize)
                 ) {
                     Icon(
@@ -333,6 +369,7 @@ fun FeedScreen(
                     shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
                     onClick = { playbackSpeed = if (playbackSpeed == 1f) 2f else 1f },
                     highlighted = playbackSpeed != 1f,
+                    onBounds = { updateGlassRect(4, it) },
                     contentPadding = 6.dp
                 ) {
                     Text(

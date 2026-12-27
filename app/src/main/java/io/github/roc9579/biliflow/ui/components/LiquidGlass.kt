@@ -15,18 +15,21 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 
 /**
- * 苹果风格 Liquid Glass：高透玻璃底 + 亮银高光外缘 + 内倒角双层边缘 +
- * 顶部镜面光带与左上透镜反光 + 柔和弥散投影。
- * 不依赖全屏 Haze 离屏层，避免与 ExoPlayer SurfaceView 叠放冲突。
+ * 苹果风格 Liquid Glass 表面：高透玻璃 + 弱高光边 + 顶部镜面反光。
+ * 真正的边缘透镜折射由 [rememberGlassRefractionEffect] 作用于背后画面层，
+ * 这里只负责玻璃本体的通透着色与光泽，避免用粗白描边冒充折射。
  */
 @Composable
 fun LiquidGlassSurface(
@@ -36,66 +39,77 @@ fun LiquidGlassSurface(
     tint: Color = BiliFlowTokens.Surface,
     highlighted: Boolean = false,
     contentPadding: Dp = 0.dp,
+    onBounds: ((Rect) -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val baseTint = if (highlighted) {
+        BiliFlowTokens.BiliPink.copy(alpha = 0.34f)
+    } else {
+        tint
+    }
     val glassBrush = Brush.verticalGradient(
         colorStops = arrayOf(
-            0.0f to Color.White.copy(alpha = 0.20f),
-            0.45f to tint.copy(alpha = 0.28f),
-            1.0f to tint.copy(alpha = 0.46f)
+            0.0f to Color.White.copy(alpha = 0.12f),
+            0.45f to baseTint.copy(alpha = 0.20f),
+            1.0f to baseTint.copy(alpha = 0.38f)
         )
     )
     val rimBrush = Brush.linearGradient(
         colorStops = arrayOf(
-            0.0f to Color.White.copy(alpha = 0.88f),
-            0.35f to Color.White.copy(alpha = 0.24f),
-            0.72f to Color.White.copy(alpha = 0.10f),
-            1.0f to if (highlighted) BiliFlowTokens.BiliPink.copy(alpha = 0.75f)
-            else Color.White.copy(alpha = 0.32f)
+            0.0f to Color.White.copy(alpha = 0.42f),
+            0.4f to Color.White.copy(alpha = 0.06f),
+            1.0f to if (highlighted) BiliFlowTokens.BiliPink.copy(alpha = 0.40f)
+            else Color.White.copy(alpha = 0.12f)
         ),
         start = Offset(0f, 0f),
         end = Offset(1400f, 1400f)
     )
     val clickModifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+    val boundsModifier = if (onBounds != null) {
+        Modifier.onGloballyPositioned { onBounds(it.boundsInRoot()) }
+    } else {
+        Modifier
+    }
 
     Box(
         modifier = modifier
             .then(clickModifier)
+            .then(boundsModifier)
             .shadow(
-                elevation = 18.dp,
+                elevation = 16.dp,
                 shape = shape,
-                ambientColor = Color.Black.copy(alpha = 0.22f),
-                spotColor = Color.Black.copy(alpha = 0.32f)
+                ambientColor = Color.Black.copy(alpha = 0.18f),
+                spotColor = Color.Black.copy(alpha = 0.26f)
             )
             .background(glassBrush, shape)
-            .border(BorderStroke(1.4.dp, rimBrush), shape)
+            .border(BorderStroke(1.dp, rimBrush), shape)
             .drawWithContent {
                 drawContent()
                 val radius = shape.topStart.toPx(size, this)
-                val inset = 1.6.dp.toPx()
+                val inset = 1.2.dp.toPx()
 
-                // 1. 顶部镜面光带：模拟玻璃上缘的折射高光
+                // 顶部镜面光带：随圆角形状收束的弧形高光
                 drawRoundRect(
                     brush = Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0.0f to Color.White.copy(alpha = 0.36f),
-                            0.55f to Color.White.copy(alpha = 0.05f),
+                            0.0f to Color.White.copy(alpha = 0.28f),
+                            0.5f to Color.White.copy(alpha = 0.03f),
                             1.0f to Color.Transparent
                         )
                     ),
                     topLeft = Offset(0f, 0f),
-                    size = Size(size.width, size.height * 0.46f),
+                    size = Size(size.width, size.height * 0.38f),
                     cornerRadius = CornerRadius(radius, radius)
                 )
 
-                // 2. 左上透镜反光点：让圆形按钮与胶囊呈现「凸起玻璃」质感
-                val lensCenter = Offset(size.width * 0.26f, size.height * 0.12f)
-                val lensRadius = maxOf(size.width, size.height) * 0.62f
+                // 左上透镜反光点
+                val lensCenter = Offset(size.width * 0.24f, size.height * 0.10f)
+                val lensRadius = maxOf(size.width, size.height) * 0.55f
                 drawCircle(
                     brush = Brush.radialGradient(
                         colorStops = arrayOf(
-                            0.0f to Color.White.copy(alpha = 0.22f),
-                            0.55f to Color.White.copy(alpha = 0.04f),
+                            0.0f to Color.White.copy(alpha = 0.16f),
+                            0.6f to Color.White.copy(alpha = 0.02f),
                             1.0f to Color.Transparent
                         ),
                         center = lensCenter,
@@ -105,14 +119,13 @@ fun LiquidGlassSurface(
                     center = lensCenter
                 )
 
-                // 3. 内倒角：玻璃厚度形成的第二道细高光边
+                // 极细内倒角，提供玻璃厚度感而不抢折射
                 drawRoundRect(
                     brush = Brush.linearGradient(
                         colorStops = arrayOf(
-                            0.0f to Color.White.copy(alpha = 0.46f),
-                            0.5f to Color.White.copy(alpha = 0.04f),
-                            1.0f to if (highlighted) BiliFlowTokens.BiliPink.copy(alpha = 0.35f)
-                            else Color.White.copy(alpha = 0.14f)
+                            0.0f to Color.White.copy(alpha = 0.24f),
+                            0.55f to Color.White.copy(alpha = 0.02f),
+                            1.0f to Color.Transparent
                         ),
                         start = Offset(0f, 0f),
                         end = Offset(size.width, size.height)
@@ -126,22 +139,8 @@ fun LiquidGlassSurface(
                         (radius - inset).coerceAtLeast(0f),
                         (radius - inset).coerceAtLeast(0f)
                     ),
-                    style = Stroke(width = 1.dp.toPx())
+                    style = Stroke(width = 0.8.dp.toPx())
                 )
-
-                // 4. 选中态的粉色玻璃辉光
-                if (highlighted) {
-                    drawRoundRect(
-                        brush = Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to BiliFlowTokens.BiliPink.copy(alpha = 0.18f),
-                                1.0f to BiliFlowTokens.BiliPink.copy(alpha = 0.04f)
-                            )
-                        ),
-                        size = size,
-                        cornerRadius = CornerRadius(radius, radius)
-                    )
-                }
             }
             .padding(contentPadding),
         contentAlignment = Alignment.Center,

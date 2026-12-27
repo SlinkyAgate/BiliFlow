@@ -1,24 +1,20 @@
 package io.github.roc9579.biliflow.player
 
+import android.view.LayoutInflater
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import io.github.roc9579.biliflow.R
 
-/** 单个共享 ExoPlayer 的全屏渲染容器，画面按原始比例完整显示、不裁切。 */
+/** 单个共享 ExoPlayer 的全屏渲染容器；TextureView 以便参与玻璃折射图层合成。 */
 @Composable
 fun VideoPlayer(player: ExoPlayer, modifier: Modifier = Modifier) {
     AndroidView(
         modifier = modifier,
         factory = { context ->
-            PlayerView(context).apply {
-                useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-            }
+            LayoutInflater.from(context).inflate(R.layout.player_texture_view, null) as PlayerView
         },
         update = { view ->
             if (view.player != player) {
@@ -29,14 +25,4 @@ fun VideoPlayer(player: ExoPlayer, modifier: Modifier = Modifier) {
             view.player = null
         }
     )
-}
-
-fun ExoPlayer.setPlaybackActive(active: Boolean) {
-    playWhenReady = active
-    if (active) {
-        if (playbackState == Player.STATE_ENDED) seekTo(0)
-        play()
-    } else {
-        pause()
-    }
 }
