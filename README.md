@@ -12,7 +12,7 @@
 ./gradlew assembleDebug
 ```
 
-产物：`app/build/outputs/apk/debug/app-debug.apk`。M1 使用公开示例视频验证刷流手感，需要联网加载视频。
+产物：`app/build/outputs/apk/debug/app-debug.apk`。M1 内置 MDN 提供的两段 CC0 公共示例视频（`app/src/main/res/raw/`），离线即可验证刷流手感。
 
 ## 文档
 

@@ -2,9 +2,10 @@ package io.github.roc9579.biliflow.data
 
 import io.github.roc9579.biliflow.data.model.CommentItem
 import io.github.roc9579.biliflow.data.model.VideoItem
+import io.github.roc9579.biliflow.R
 
 /**
- * M1 示例数据源：仅使用公开示例视频，用于验证全屏竖屏刷流手感。
+ * M1 示例数据源：使用随包内置的 MDN CC0 公共示例视频，离线可稳定验证刷流手感。
  * 不含任何真实用户数据、账号凭据或平台接口调用。
  */
 class SampleFeedRepository : FeedRepository {
@@ -14,41 +15,41 @@ class SampleFeedRepository : FeedRepository {
             id = "sample-1",
             title = "示例视频 01 · 竖屏刷流手感验证",
             author = "BiliFlow Demo",
-            videoUrl = "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
             likeCount = 1280,
-            commentCount = 42
+            commentCount = 42,
+            localResId = R.raw.sample_flower
         ),
         VideoItem(
             id = "sample-2",
             title = "示例视频 02 · 上滑切换下一条",
             author = "BiliFlow Demo",
-            videoUrl = "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4",
             likeCount = 964,
-            commentCount = 31
+            commentCount = 31,
+            localResId = R.raw.sample_friday
         ),
         VideoItem(
             id = "sample-3",
             title = "示例视频 03 · 双击点赞、长按倍速",
             author = "BiliFlow Demo",
-            videoUrl = "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4",
             likeCount = 2310,
-            commentCount = 87
+            commentCount = 87,
+            localResId = R.raw.sample_flower
         ),
         VideoItem(
             id = "sample-4",
             title = "示例视频 04 · 半屏评论抽屉",
             author = "BiliFlow Demo",
-            videoUrl = "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4",
             likeCount = 745,
-            commentCount = 19
+            commentCount = 19,
+            localResId = R.raw.sample_friday
         ),
         VideoItem(
             id = "sample-5",
             title = "示例视频 05 · 推荐 / 关注 / 热门来源切换",
             author = "BiliFlow Demo",
-            videoUrl = "https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
             likeCount = 5320,
-            commentCount = 204
+            commentCount = 204,
+            localResId = R.raw.sample_flower
         )
     )
 
@@ -61,6 +62,6 @@ class SampleFeedRepository : FeedRepository {
     override fun comments(videoId: String): List<CommentItem> = listOf(
         CommentItem("c-1", "示例用户 A", "这是 M1 的评论抽屉占位，M2 接入真实评论接口。"),
         CommentItem("c-2", "示例用户 B", "上滑切换很顺手，长视频一键横屏也保留。"),
-        CommentItem("c-3", "示例用户 C", "当前播放的是公开示例视频，不含任何个人信息。")
+        CommentItem("c-3", "示例用户 C", "当前播放的是内置 CC0 示例视频，不含任何个人信息。")
     )
 }

@@ -53,7 +53,7 @@ import io.github.roc9579.biliflow.data.model.CommentItem
 import io.github.roc9579.biliflow.player.VideoPlayer
 
 /**
- * M1 全屏竖屏刷流：上下滑动切换视频、来源切换、点击暂停、双击点赞、长按倍速、评论抽屉。
+ * M1 全屏竖屏刷流：上下滑动切换视频、来源切换、点击暂停、双击点赞、倍速切换、评论抽屉。
  * 使用单个共享 ExoPlayer，避免多页面同时持有播放器造成资源压力。
  */
 @Composable
@@ -91,7 +91,10 @@ fun FeedScreen(repository: FeedRepository) {
 
     LaunchedEffect(currentVideo?.id, source) {
         val video = currentVideo ?: return@LaunchedEffect
-        player.setMediaItem(MediaItem.fromUri(video.videoUrl))
+        val mediaItem = video.localResId?.let {
+            MediaItem.fromUri("android.resource://${context.packageName}/$it")
+        } ?: MediaItem.fromUri(video.videoUrl)
+        player.setMediaItem(mediaItem)
         player.repeatMode = Player.REPEAT_MODE_ONE
         player.prepare()
         player.playWhenReady = true
@@ -121,9 +124,6 @@ fun FeedScreen(repository: FeedRepository) {
                             },
                             onDoubleTap = {
                                 likedIds = likedIds + item.id
-                            },
-                            onLongPress = {
-                                playbackSpeed = if (playbackSpeed == 1f) 2f else 1f
                             }
                         )
                     }
@@ -172,23 +172,22 @@ fun FeedScreen(repository: FeedRepository) {
                 .padding(start = 16.dp, top = 58.dp)
         )
 
-        if (playbackSpeed != 1f) {
-            Surface(
-                shape = CircleShape,
-                color = Color.Black.copy(alpha = 0.6f),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(end = 16.dp, top = 54.dp)
-            ) {
-                Text(
-                    text = "${playbackSpeed}x",
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-            }
+        Surface(
+            onClick = { playbackSpeed = if (playbackSpeed == 1f) 2f else 1f },
+            shape = CircleShape,
+            color = Color.Black.copy(alpha = 0.55f),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(end = 16.dp, top = 54.dp)
+        ) {
+            Text(
+                text = "${playbackSpeed}x 倍速",
+                color = if (playbackSpeed == 1f) Color.White.copy(alpha = 0.8f) else MaterialTheme.colorScheme.primary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
         }
 
         if (!isPlaying) {
@@ -229,7 +228,7 @@ fun FeedScreen(repository: FeedRepository) {
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "上滑切换 · 点击暂停 · 双击点赞 · 长按倍速",
+                    text = "上滑切换 · 点击暂停 · 双击点赞 · 右上角倍速",
                     color = Color.White.copy(alpha = 0.6f),
                     fontSize = 11.sp
                 )
