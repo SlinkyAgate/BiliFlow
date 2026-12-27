@@ -58,7 +58,7 @@ import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
  * - 三层轨道：半透明剩余、已缓冲浅白、已播放层（正常速度粉色 / 倍速彩虹流动）
  * - 点击任意位置跳转、横向拖动只预览松手跳转；拖动时轨道加粗 + 白色滑块 + 上方时间气泡
  * - 文字、轨道高度、滑块、气泡尺寸均按屏幕宽度比例自适应，轨道用 weight 占满剩余宽度
- * - boosted 为真时（非 1 倍速播放）轨道略加粗，已播放层改为横向流动的彩虹渐变
+ * - boosted 为真时（非 1 倍速播放）已播放层改为横向流动的彩虹渐变，轨道本身不加粗
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -97,17 +97,13 @@ fun VideoProgressBar(
         val timeFontSize = (w.value * 0.030f).coerceIn(10f, 14f).sp
         val bubbleFontSize = (w.value * 0.046f).coerceIn(15f, 22f).sp
         val timeAreaWidth = (w * 0.30f).coerceIn(104.dp, 150.dp)
-        // 常态轨道整体加宽一点，长按倍速时再略微加粗作为反馈
-        val barHeight = (w * 0.012f).coerceIn(5.dp, 9.dp)
-        val activeBarHeight = barHeight * 1.55f
+        // 常态保持细轨道，仅拖动时加粗作为反馈
+        val barHeight = (w * 0.008f).coerceIn(3.dp, 6.dp)
+        val activeBarHeight = barHeight * 1.7f
         val trackTouchHeight = (w * 0.075f).coerceIn(28.dp, 40.dp)
         val thumbSize = (w * 0.032f).coerceIn(10.dp, 16.dp)
         val bubbleOffset = trackTouchHeight * 0.6f
-        val shownBarHeight = when {
-            dragging -> activeBarHeight
-            boosted -> barHeight * 1.35f
-            else -> barHeight
-        }
+        val shownBarHeight = if (dragging) activeBarHeight else barHeight
 
         Row(
             modifier = Modifier

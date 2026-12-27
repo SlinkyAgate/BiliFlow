@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -112,7 +111,6 @@ fun FeedScreen(
     var gestureHint by remember { mutableStateOf<String?>(null) }
     var likedIds by remember { mutableStateOf(emptySet<String>()) }
     var showComments by remember { mutableStateOf(false) }
-    var showSpeedPicker by remember { mutableStateOf(false) }
     // 长按下滑锁定的实时进度 0..1，驱动右下角速度按钮的圆环动画
     var lockProgress by remember { mutableFloatStateOf(0f) }
     var localComments by remember { mutableStateOf(emptyMap<String, List<CommentItem>>()) }
@@ -485,7 +483,7 @@ fun FeedScreen(
                         )
                     }
                 }
-                // 倍速：圆形玻璃 + 长按下滑时外圈圆环动画（走满一圈即表示锁定就绪），点击弹出档位面板
+                // 倍速：圆形玻璃 + 长按下滑时外圈圆环动画（走满一圈即表示锁定就绪），点击按档位顺序循环切换
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     val ringMargin = (w * 0.028f).coerceIn(8.dp, 14.dp)
                     val ringStroke = (w * 0.008f).coerceIn(2.dp, 4.dp)
@@ -514,7 +512,15 @@ fun FeedScreen(
                         }
                         LiquidGlassSurface(
                             shape = CircleShape,
-                            onClick = { showSpeedPicker = !showSpeedPicker },
+                            onClick = {
+                                // 不做展开面板，直接按 0.75 → 1 → 1.25 → 1.5 → 2 → 3 循环切换
+                                val nextIndex = SpeedOptions
+                                    .indexOfFirst { it >= playbackSpeed - 0.01f }
+                                    .let { if (it == -1) 0 else (it + 1) % SpeedOptions.size }
+                                speedLocked = false
+                                restoreOnLongPress = false
+                                playbackSpeed = SpeedOptions[nextIndex]
+                            },
                             highlighted = playbackSpeed != 1f || speedLocked,
                             onBounds = { updateGlassRect(4, it) },
                             modifier = Modifier.size(controlSize)
@@ -592,7 +598,8 @@ fun FeedScreen(
         // 7. 播放状态提示：暂停时中央改为圆形透明玻璃 + 三角播放按钮（可点击恢复）
         when (playbackState) {
             PlaybackState.Paused -> {
-                val playButtonSize = (w * 0.17f).coerceIn(58.dp, 78.dp)
+                // 圆形玻璃收小、三角图标放大，让图标与底圆的比例更协调
+                val playButtonSize = (w * 0.14f).coerceIn(48.dp, 62.dp)
                 LiquidGlassSurface(
                     shape = CircleShape,
                     onClick = { controller.togglePlay() },
@@ -604,7 +611,7 @@ fun FeedScreen(
                         imageVector = Icons.Filled.PlayArrow,
                         contentDescription = "播放",
                         tint = BiliFlowTokens.TextPrimary,
-                        modifier = Modifier.size(playButtonSize * 0.46f)
+                        modifier = Modifier.size(playButtonSize * 0.60f)
                     )
                 }
             }
@@ -645,71 +652,7 @@ fun FeedScreen(
             }
         }
 
-        // 9. 抖音式倍速档位面板：点击右下角速度按钮弹出，选中项粉色高亮
-        if (showSpeedPicker) {
-            // 点击面板外任意处收起
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { showSpeedPicker = false }
-            )
-            val optionWidth = (w * 0.135f).coerceIn(40.dp, 56.dp)
-            val optionFontSize = (w.value * 0.030f).coerceIn(11f, 14f).sp
-            LiquidGlassSurface(
-                shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
-                contentPadding = 6.dp,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = h * 0.235f)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(BiliFlowTokens.CornerMedium * 0.7f))
-                        // 加深底色，避免面板文字与画面/文案糊在一起
-                        .background(BiliFlowTokens.Background.copy(alpha = 0.80f))
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(controlGap * 0.5f)
-                ) {
-                    SpeedOptions.forEach { speed ->
-                        val selected = kotlin.math.abs(playbackSpeed - speed) < 0.01f
-                        Box(
-                            modifier = Modifier
-                                .width(optionWidth)
-                                .clip(RoundedCornerShape(BiliFlowTokens.Capsule))
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) {
-                                    speedLocked = false
-                                    restoreOnLongPress = false
-                                    playbackSpeed = speed
-                                    showSpeedPicker = false
-                                }
-                                .background(
-                                    if (selected) BiliFlowTokens.BiliPink.copy(alpha = 0.30f)
-                                    else Color.Transparent
-                                )
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "${formatSpeed(speed)}x",
-                                color = if (selected) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
-                                fontSize = optionFontSize,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 10. 底部 B 站风格进度条（时间 / 缓冲 / 点击与拖动跳转）
+        // 9. 底部 B 站风格进度条（时间 / 缓冲 / 点击与拖动跳转）
         VideoProgressBar(
             progress = progress,
             onSeek = { controller.seekTo(it) },
