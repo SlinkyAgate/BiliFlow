@@ -2,7 +2,6 @@ package io.github.roc9579.biliflow.ui.feed
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -49,7 +48,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -94,6 +92,10 @@ fun FeedScreen(
     val currentVideo = videos.getOrNull(currentPage)
 
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
+    var speedBeforeLongPress by remember { mutableFloatStateOf(1f) }
+    var speedLocked by remember { mutableStateOf(false) }
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var gestureHint by remember { mutableStateOf<String?>(null) }
     var likedIds by remember { mutableStateOf(emptySet<String>()) }
     var showComments by remember { mutableStateOf(false) }
     var localComments by remember { mutableStateOf(emptyMap<String, List<CommentItem>>()) }
@@ -132,6 +134,20 @@ fun FeedScreen(
         controller.setSpeed(playbackSpeed)
     }
 
+    // 切换视频时恢复原始画面缩放并清除手势提示
+    LaunchedEffect(currentVideo?.id) {
+        zoom = 1f
+        gestureHint = null
+    }
+
+    // 锁定倍速的提示短暂显示后自动收起
+    LaunchedEffect(speedLocked) {
+        if (speedLocked) {
+            kotlinx.coroutines.delay(1800L)
+            gestureHint = null
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -165,6 +181,33 @@ fun FeedScreen(
             rects = glassRects,
             edgePx = refractionEdgePx,
             strengthPx = refractionStrengthPx
+        )
+
+        // 播放页手势层：单击/双击/长按倍速/长按下滑锁定/双指捏合缩放
+        val gestureModifier = Modifier.playerGestures(
+            onTap = { controller.togglePlay() },
+            onDoubleTap = { showComments = true },
+            onLongPressStart = {
+                val current = controller.player.playbackParameters.speed
+                speedBeforeLongPress = current
+                playbackSpeed = (current * 2f).coerceAtMost(4f)
+                gestureHint = "${formatSpeed(playbackSpeed)} 倍速 · 下滑锁定"
+            },
+            onLongPressEnd = { locked ->
+                if (locked) {
+                    speedLocked = true
+                    gestureHint = "倍速已锁定 ${formatSpeed(playbackSpeed)}"
+                } else {
+                    playbackSpeed = speedBeforeLongPress
+                    gestureHint = null
+                }
+            },
+            onZoom = { value ->
+                zoom = value
+                gestureHint = if (value > 1.01f) "画面 ${"%.1f".format(value)}x" else null
+            },
+            currentZoom = { zoom },
+            lockThresholdPx = with(density) { (h * 0.055f).toPx() }
         )
 
         // 1. 模糊底 + 上下渐变压暗，并施加玻璃边缘透镜折射
@@ -209,26 +252,24 @@ fun FeedScreen(
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
             ) {
-                VideoPlayer(player = controller.player, modifier = Modifier.fillMaxSize())
+                VideoPlayer(
+                    player = controller.player,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = zoom
+                            scaleY = zoom
+                        }
+                )
             }
         }
 
-        // 3. 透明分页层承载上下滑与单击/双击手势
+        // 3. 透明分页层承载上下滑与播放手势
         VerticalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize()
         ) { page ->
-            val item = videos[page]
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(item.id) {
-                        detectTapGestures(
-                            onTap = { controller.togglePlay() },
-                            onDoubleTap = { likedIds = likedIds + item.id }
-                        )
-                    }
-            )
+            Box(modifier = Modifier.fillMaxSize().then(gestureModifier))
         }
 
         // 4. 顶部胶囊 Bar（左菜单 / 中来源切换 / 右搜索）
@@ -367,13 +408,17 @@ fun FeedScreen(
                 Spacer(Modifier.height(2.dp))
                 LiquidGlassSurface(
                     shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
-                    onClick = { playbackSpeed = if (playbackSpeed == 1f) 2f else 1f },
-                    highlighted = playbackSpeed != 1f,
+                    onClick = {
+                        speedLocked = false
+                        gestureHint = null
+                        playbackSpeed = if (playbackSpeed == 1f) 2f else 1f
+                    },
+                    highlighted = playbackSpeed != 1f || speedLocked,
                     onBounds = { updateGlassRect(4, it) },
                     contentPadding = 6.dp
                 ) {
                     Text(
-                        text = "${playbackSpeed}x",
+                        text = "${formatSpeed(playbackSpeed)}x",
                         color = if (playbackSpeed == 1f) BiliFlowTokens.TextPrimary else BiliFlowTokens.BiliPink,
                         fontSize = (w.value * 0.030f).coerceIn(11f, 14f).sp,
                         fontWeight = FontWeight.Bold,
@@ -412,7 +457,7 @@ fun FeedScreen(
                 }
                 Spacer(Modifier.height(h * 0.006f))
                 Text(
-                    text = "上滑切换 · 点击暂停 · 双击点赞",
+                    text = "上滑切换 · 单击暂停 · 双击评论 · 长按倍速 · 捏合缩放",
                     color = BiliFlowTokens.TextMuted,
                     fontSize = 10.sp
                 )
@@ -462,7 +507,26 @@ fun FeedScreen(
             else -> Unit
         }
 
-        // 8. 底部细进度条（抖音式）
+        // 8. 手势状态提示（临时倍速 / 锁定 / 画面缩放）
+        gestureHint?.let { hint ->
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
+                contentPadding = 8.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = h * 0.12f)
+            ) {
+                Text(
+                    text = hint,
+                    color = BiliFlowTokens.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // 9. 底部细进度条（抖音式）
         VideoProgressBar(
             progress = progress,
             onSeek = { controller.seekTo(it) },
@@ -473,6 +537,8 @@ fun FeedScreen(
         )
     }
 }
+
+private fun formatSpeed(speed: Float): String = "%.1f".format(speed)
 
 private fun formatCount(count: Int): String = when {
     count >= 10000 -> "%.1f万".format(count / 10000.0)
