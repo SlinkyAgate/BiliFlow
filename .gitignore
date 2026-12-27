@@ -23,6 +23,16 @@ captures/
 *.keystore
 keystore.properties
 
+# Local secrets / credentials (never commit)
+.env
+.env.*
+*.cookie
+cookies.txt
+secrets.properties
+credentials.json
+docs/private/
+local_notes/
+
 # WorkBuddy workspace data
 .workbuddy/
 

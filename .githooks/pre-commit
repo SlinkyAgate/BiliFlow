@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# 本地提交前隐私防护：阻止账号凭据、Cookie、密钥被误提交并推送到 GitHub。
+# 仅在本机生效：git config core.hooksPath .githooks
+
+set -euo pipefail
+
+SENSITIVE_FILES='(^|/)\.env($|\.)|cookies?\.txt$|\.cookie$|secrets\.properties$|credentials\.json$|\.jks$|\.keystore$'
+SENSITIVE_CONTENT='SESSDATA[[:space:]]*=[[:space:]]*[^[:space:]#]+|bili_jct[[:space:]]*=[[:space:]]*[^[:space:]#]+|DedeUserID[[:space:]]*=[[:space:]]*[^[:space:]#]+|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{20,}'
+
+while IFS= read -r file; do
+  [ -z "$file" ] && continue
+  if printf '%s' "$file" | grep -Eq "$SENSITIVE_FILES"; then
+    echo "[BiliFlow] 拒绝提交敏感文件: $file" >&2
+    exit 1
+  fi
+  case "$file" in
+    *.jar|*.png|*.jpg|*.jpeg|*.webp|*.gif|*.mp4|*.ico|*.zip|*.so|*.aar) continue ;;
+  esac
+  if git show ":$file" | grep -n -I -E "$SENSITIVE_CONTENT"; then
+    echo "[BiliFlow] 拒绝提交：$file 中疑似包含账号凭据或密钥，请检查后再提交。" >&2
+    exit 1
+  fi
+done < <(git diff --cached --name-only --diff-filter=ACM)
