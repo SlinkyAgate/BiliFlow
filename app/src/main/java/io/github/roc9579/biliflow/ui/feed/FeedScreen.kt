@@ -3,6 +3,7 @@ package io.github.roc9579.biliflow.ui.feed
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -380,7 +381,10 @@ fun FeedScreen(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(BiliFlowTokens.Capsule))
-                                .clickable { source = option }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { source = option }
                                 .padding(horizontal = optionPaddingH, vertical = optionPaddingV),
                             contentAlignment = Alignment.Center
                         ) { label() }
@@ -415,7 +419,8 @@ fun FeedScreen(
             val liked = likedIds.contains(currentVideo.id)
             // 四个按钮统一「圆形玻璃 + 计数占位」的组结构，组间等距；
             // 计数占位把点赞/评论底下的数字也算进间距基准，四个圆心因此严格等距
-            val actionGap = (h * 0.026f).coerceIn(14.dp, 26.dp)
+            // 组间距取上一版（约 10dp）与当前版（约 21dp）之间的中间值，约 16dp
+            val actionGap = (h * 0.020f).coerceIn(12.dp, 20.dp)
             val countGap = controlGap * 0.5f
             val countSlotHeight = (h * 0.020f).coerceIn(14.dp, 20.dp)
             Column(

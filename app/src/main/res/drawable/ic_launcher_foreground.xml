@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    自适应图标前景：一张粉色「视频卡片」+ 白色圆角播放三角，
+    上下两道短线暗示像刷抖音一样上下滑动切换内容（Flow）。
+    全部图形位于 108 viewport 的中心 66dp 安全区（24~84）内。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 滑动方向指示：上下两道圆头短线 -->
+    <path
+        android:pathData="M46,22 L62,22"
+        android:fillColor="#00000000"
+        android:strokeColor="#80FFFFFF"
+        android:strokeWidth="3"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M46,86 L62,86"
+        android:fillColor="#00000000"
+        android:strokeColor="#80FFFFFF"
+        android:strokeWidth="3"
+        android:strokeLineCap="round" />
+
+    <!-- 粉色圆角视频卡片 -->
+    <path android:pathData="M44,30 L64,30 A12,12 0 0 1 76,42 L76,66 A12,12 0 0 1 64,78 L44,78 A12,12 0 0 1 32,66 L32,42 A12,12 0 0 1 44,30 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="32"
+                android:startY="30"
+                android:endX="76"
+                android:endY="78">
+                <item android:offset="0" android:color="#FFFF9DBB" />
+                <item android:offset="1" android:color="#FFFB7299" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 白色圆角播放三角 -->
+    <path
+        android:pathData="M47.5,42.8 A3,3 0 0 1 49.6,41.9 L64.6,50.5 A3,3 0 0 1 64.6,57.5 L49.6,66.1 A3,3 0 0 1 45.1,63.5 L45.1,45.4 A3,3 0 0 1 47.5,42.8 Z"
+        android:fillColor="#FFFFFFFF" />
+</vector>
