@@ -3,6 +3,7 @@ package io.github.roc9579.biliflow.data
 import io.github.roc9579.biliflow.R
 import io.github.roc9579.biliflow.data.model.CommentItem
 import io.github.roc9579.biliflow.data.model.CommentPage
+import io.github.roc9579.biliflow.data.model.DanmakuItem
 import io.github.roc9579.biliflow.data.model.PlayStreams
 import io.github.roc9579.biliflow.data.model.VideoItem
 
@@ -80,5 +81,12 @@ class SampleFeedRepository : FeedRepository {
     override suspend fun addComment(video: VideoItem, text: String): CommentItem =
         CommentItem("local-${System.currentTimeMillis()}", "我", text)
 
-    override suspend fun resolvePlayback(video: VideoItem): PlayStreams? = null
+    override suspend fun resolvePlayback(video: VideoItem, qn: Int): PlayStreams? = null
+
+    /** 本地占位弹幕：仅用于离线兜底时验证 Canvas 渲染，不含任何真实用户内容。 */
+    override suspend fun danmaku(video: VideoItem): List<DanmakuItem> = listOf(
+        DanmakuItem(1f, 1, 25, 0xFFFFFF, "离线示例弹幕"),
+        DanmakuItem(3f, 5, 25, 0xFFFFFF, "示例顶部弹幕"),
+        DanmakuItem(5f, 1, 25, 0xFF79C3, "上滑切换很顺手")
+    )
 }

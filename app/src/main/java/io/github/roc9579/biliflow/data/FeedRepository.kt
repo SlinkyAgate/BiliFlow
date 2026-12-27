@@ -2,6 +2,7 @@ package io.github.roc9579.biliflow.data
 
 import io.github.roc9579.biliflow.data.model.CommentItem
 import io.github.roc9579.biliflow.data.model.CommentPage
+import io.github.roc9579.biliflow.data.model.DanmakuItem
 import io.github.roc9579.biliflow.data.model.PlayStreams
 import io.github.roc9579.biliflow.data.model.VideoItem
 
@@ -16,6 +17,9 @@ interface FeedRepository {
     suspend fun comments(video: VideoItem, page: Int = 1): CommentPage
     suspend fun like(video: VideoItem, liked: Boolean): Boolean
     suspend fun addComment(video: VideoItem, text: String): CommentItem?
-    suspend fun resolvePlayback(video: VideoItem): PlayStreams?
+    /** qn = 0 表示自动（由平台本次下发的档位决定）；指定 qn 时只取平台实际提供的同级流。 */
+    suspend fun resolvePlayback(video: VideoItem, qn: Int = 0): PlayStreams?
+    /** 只读公开弹幕列表；示例源可返回本地占位，便于离线验证渲染引擎。 */
+    suspend fun danmaku(video: VideoItem): List<DanmakuItem>
     val isLoggedIn: Boolean
 }

@@ -2,13 +2,16 @@ package io.github.roc9579.biliflow.data
 
 import io.github.roc9579.biliflow.data.model.CommentItem
 import io.github.roc9579.biliflow.data.model.CommentPage
+import io.github.roc9579.biliflow.data.model.DanmakuItem
 import io.github.roc9579.biliflow.data.model.PlayStreams
+import io.github.roc9579.biliflow.data.model.QualityOption
 import io.github.roc9579.biliflow.data.model.VideoItem
 import io.github.roc9579.biliflow.data.remote.BiliApiClient
 import io.github.roc9579.biliflow.data.remote.BiliApiException
 import io.github.roc9579.biliflow.data.remote.BiliEndpoints
 import io.github.roc9579.biliflow.data.remote.BuvidProvider
 import io.github.roc9579.biliflow.data.remote.CredentialStore
+import io.github.roc9579.biliflow.data.remote.DanmakuXmlParser
 import io.github.roc9579.biliflow.data.remote.WbiSigner
 import org.json.JSONArray
 import org.json.JSONObject
@@ -148,15 +151,17 @@ class BiliFeedRepository(
         )
     }
 
-    override suspend fun resolvePlayback(video: VideoItem): PlayStreams? {
+    override suspend fun resolvePlayback(video: VideoItem, qn: Int): PlayStreams? {
         if (video.bvid.isEmpty()) return null
         buvid.ensure()
         val cid = if (video.cid > 0L) video.cid else view(video.bvid)?.optLong("cid") ?: 0L
         if (cid <= 0L) return null
+        // qn = 0 为自动：以 720P 请求，最终只取平台本次实际下发的档位
+        val requestedQn = if (qn > 0) qn else 64
         val params = mapOf(
             "bvid" to video.bvid,
             "cid" to cid.toString(),
-            "qn" to "64",
+            "qn" to requestedQn.toString(),
             "fnval" to "16",
             "fnver" to "0",
             "fourk" to "0"
@@ -164,14 +169,79 @@ class BiliFeedRepository(
         val json = api.getSigned(BiliEndpoints.PLAYURL, signer.signQuery(params))
         val data = json.optJSONObject("data") ?: return null
         val dash = data.optJSONObject("dash")
-        val videoUrl = dash?.optJSONArray("video")?.lowestBandwidthUrl()
+        val videos = dash?.optJSONArray("video")
+        // 只把「本次响应真的给了流」的档位标为可播放，不臆造会员 / 付费清晰度
+        val availableIds = videos?.let { array ->
+            (0 until array.length())
+                .mapNotNull { array.optJSONObject(it)?.optInt("id", 0) }
+                .filter { it > 0 }.toSet()
+        }.orEmpty()
+        val options = parseQualities(data)
+            .map { it.copy(available = it.qn in availableIds) }
+            .ifEmpty { availableIds.sortedDescending().map { defaultQuality(it) } }
+        val targetQn = pickQuality(requestedQn, availableIds)
+        val videoUrl = videos?.urlForQuality(targetQn)
         if (!videoUrl.isNullOrEmpty()) {
-            return PlayStreams(videoUrl, dash?.optJSONArray("audio")?.lowestBandwidthUrl())
+            return PlayStreams(
+                videoUrl = videoUrl,
+                audioUrl = dash?.optJSONArray("audio")?.lowestBandwidthUrl(),
+                currentQn = targetQn,
+                qualities = options
+            )
         }
         // 部分低清资源仍返回 durl 单文件（自带音频）
         val durl = data.optJSONArray("durl")
         val url = durl?.optJSONObject(0)?.optString("url").orEmpty()
-        return url.takeIf { it.isNotEmpty() }?.let { PlayStreams(it.https()) }
+        return url.takeIf { it.isNotEmpty() }?.let {
+            PlayStreams(
+                videoUrl = it.https(),
+                currentQn = data.optInt("quality", targetQn),
+                qualities = options
+            )
+        }
+    }
+
+    /** 档位来自 playurl 的 support_formats（官方返回的 quality / 描述），不自建清晰度表。 */
+    private fun parseQualities(data: JSONObject): List<QualityOption> {
+        val formats = data.optJSONArray("support_formats") ?: return emptyList()
+        return (0 until formats.length()).mapNotNull { index ->
+            val format = formats.optJSONObject(index) ?: return@mapNotNull null
+            val qn = format.optInt("quality", 0)
+            if (qn <= 0) return@mapNotNull null
+            val label = format.optString("new_description")
+                .ifEmpty { format.optString("display_desc") }
+                .ifEmpty { defaultQualityName(qn) }
+            val short = format.optString("display_desc").ifEmpty { defaultQualityName(qn) }
+            QualityOption(qn, label, short)
+        }
+    }
+
+    private fun defaultQuality(qn: Int) = QualityOption(qn, defaultQualityName(qn))
+
+    private fun defaultQualityName(qn: Int): String = when (qn) {
+        16 -> "流畅 360P"
+        32 -> "清晰 480P"
+        64 -> "高清 720P"
+        74 -> "高清 720P60"
+        80 -> "高清 1080P"
+        112 -> "1080P 高码率"
+        116 -> "超清 4K"
+        else -> "${qn}P"
+    }
+
+    /** 自动 / 手动切档都只在本次下发的 id 集合里选，绝不请求超出平台允许的流。 */
+    private fun pickQuality(requested: Int, ids: Set<Int>): Int = when {
+        ids.isEmpty() -> requested
+        requested in ids -> requested
+        else -> ids.filter { it <= requested }.maxOrNull() ?: ids.minOrNull() ?: requested
+    }
+
+    /** 只读弹幕列表：Web 播放器正常访问的公开接口，免登录可用，不涉及任何写操作。 */
+    override suspend fun danmaku(video: VideoItem): List<DanmakuItem> {
+        val cid = if (video.cid > 0L) video.cid else view(video.bvid)?.optLong("cid") ?: 0L
+        if (cid <= 0L) return emptyList()
+        val bytes = api.getBytes(BiliEndpoints.DM_LIST, mapOf("oid" to cid.toString()))
+        return DanmakuXmlParser.parse(DanmakuXmlParser.decode(bytes))
     }
 
     override suspend fun comments(video: VideoItem, page: Int): CommentPage {
@@ -240,6 +310,21 @@ class BiliFeedRepository(
         if (!credentials.isLoggedIn) {
             throw BiliApiException(-101, "该操作需要登录后才能使用")
         }
+    }
+
+    /** 同一 qn 下可能有多条编码 / 码率不同的流：优先 AVC，其次低带宽，保证兼容与稳定。 */
+    private fun JSONArray.urlForQuality(qn: Int): String? {
+        val candidates = (0 until length())
+            .mapNotNull { optJSONObject(it) }
+            .filter { it.optInt("id", 0) == qn }
+        val best = candidates.minWithOrNull(
+            compareBy<JSONObject> { if (it.optInt("codecid", 7) == 7) 0 else 1 }
+                .thenBy { it.optLong("bandwidth", Long.MAX_VALUE) }
+        ) ?: return null
+        val url = best.optString("baseUrl").orEmpty().ifEmpty {
+            best.optJSONArray("backupUrl")?.optString(0).orEmpty()
+        }
+        return url.takeIf { it.isNotEmpty() }?.https()
     }
 
     private fun JSONArray.lowestBandwidthUrl(): String? {

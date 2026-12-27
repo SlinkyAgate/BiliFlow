@@ -81,6 +81,18 @@ class BiliApiClient(private val credentials: CredentialStore) {
             .also { checkCode(it) }
     }
 
+    /** 二进制 GET（弹幕 XML）；服务端以 Content-Encoding: deflate 返回，由调用方解压。 */
+    suspend fun getBytes(path: String, params: Map<String, String> = emptyMap()): ByteArray =
+        withContext(Dispatchers.IO) {
+            val url = (BiliEndpoints.API + path).toHttpUrl().newBuilder().apply {
+                params.forEach { (k, v) -> addQueryParameter(k, v) }
+            }.build()
+            client.newCall(Request.Builder().url(url).get().build()).execute().use { response ->
+                if (!response.isSuccessful) throw BiliApiException(response.code, "HTTP ${response.code}")
+                response.body?.bytes() ?: ByteArray(0)
+            }
+        }
+
     /** 需要读取 Set-Cookie 的 GET（扫码登录轮询）；返回 cookie 头列表 + 响应体。 */
     suspend fun raw(
         path: String,

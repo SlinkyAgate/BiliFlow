@@ -15,8 +15,8 @@ android {
         applicationId = "io.github.roc9579.biliflow"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0-m2"
+        versionCode = 3
+        versionName = "0.3.0-m3"
     }
 
     buildTypes {
@@ -56,6 +56,7 @@ dependencies {
 
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-ui:1.11.1")
+    implementation("androidx.media3:media3-session:1.11.1")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // 仅用于把官方扫码登录下发的 URL 编码成本地二维码，不联网、不传输任何内容

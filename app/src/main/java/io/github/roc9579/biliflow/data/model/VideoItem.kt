@@ -28,8 +28,18 @@ data class CommentItem(
     val content: String
 )
 
+/** playurl 返回的清晰度档位；available 表示本次响应实际下发了该档位的视频流。 */
+data class QualityOption(
+    val qn: Int,
+    val label: String,
+    val shortLabel: String = label,
+    val available: Boolean = true
+)
+
 /** playurl 解析结果：视频流必选，DASH 时音频流分离需由播放器合并。 */
 data class PlayStreams(
     val videoUrl: String,
-    val audioUrl: String? = null
+    val audioUrl: String? = null,
+    val currentQn: Int = 0,
+    val qualities: List<QualityOption> = emptyList()
 )

@@ -3,6 +3,7 @@ package io.github.roc9579.biliflow.player
 import android.content.Context
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
@@ -89,9 +90,18 @@ class PlayerController(
         player.playWhenReady = true
     }
 
-    /** M2 真实播放地址：DASH 时把视频流与音频流用 MergingMediaSource 合并。 */
-    fun loadStreams(streams: PlayStreams, speed: Float = 1f) {
-        beginLoad(speed)
+    /**
+     * M2 真实播放地址：DASH 时把视频流与音频流用 MergingMediaSource 合并；切档可续播。
+     * title / author 写进 MediaMetadata，供 MediaSession 的系统通知与锁屏媒体卡片展示。
+     */
+    fun loadStreams(
+        streams: PlayStreams,
+        speed: Float = 1f,
+        startPositionMs: Long = 0L,
+        title: String = "",
+        author: String = ""
+    ) {
+        beginLoad(speed, startPositionMs)
         val headers = buildMap {
             put("Referer", BiliEndpoints.REFERER)
             put("Origin", BiliEndpoints.ORIGIN)
@@ -102,18 +112,33 @@ class PlayerController(
             .setUserAgent(BiliEndpoints.UA)
             .setDefaultRequestProperties(headers)
         val sourceFactory = ProgressiveMediaSource.Factory(factory)
-        val videoSource = sourceFactory.createMediaSource(MediaItem.fromUri(streams.videoUrl))
+        val videoSource = sourceFactory.createMediaSource(mediaItem(streams.videoUrl, title, author))
         val merged = streams.audioUrl?.takeIf { it.isNotEmpty() }?.let { audioUrl ->
-            MergingMediaSource(videoSource, sourceFactory.createMediaSource(MediaItem.fromUri(audioUrl)))
+            MergingMediaSource(
+                videoSource,
+                sourceFactory.createMediaSource(mediaItem(audioUrl, title, author))
+            )
         } ?: videoSource
         player.setMediaSource(merged)
+        if (startPositionMs > 0L) player.seekTo(startPositionMs)
         player.prepare()
         player.playWhenReady = true
     }
 
-    private fun beginLoad(speed: Float) {
+    private fun mediaItem(uri: String, title: String, author: String): MediaItem =
+        MediaItem.Builder()
+            .setUri(uri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setArtist(author)
+                    .build()
+            )
+            .build()
+
+    private fun beginLoad(speed: Float, startPositionMs: Long = 0L) {
         _state.value = PlaybackState.Loading
-        _progress.value = PlaybackProgress()
+        _progress.value = PlaybackProgress(positionMs = startPositionMs)
         _videoSize.value = VideoSize.UNKNOWN
         player.playbackParameters = PlaybackParameters(speed)
     }

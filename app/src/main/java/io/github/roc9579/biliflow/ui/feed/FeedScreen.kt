@@ -4,7 +4,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -31,7 +31,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,17 +48,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -67,25 +64,24 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
-import coil3.compose.AsyncImage
 import io.github.roc9579.biliflow.data.FeedRepository
 import io.github.roc9579.biliflow.data.FeedSource
 import io.github.roc9579.biliflow.data.SampleFeedRepository
 import io.github.roc9579.biliflow.data.model.CommentItem
 import io.github.roc9579.biliflow.data.model.CommentPage
+import io.github.roc9579.biliflow.data.model.DanmakuItem
+import io.github.roc9579.biliflow.data.model.QualityOption
 import io.github.roc9579.biliflow.data.model.VideoItem
 import io.github.roc9579.biliflow.player.PlaybackState
 import io.github.roc9579.biliflow.player.PlayerController
 import io.github.roc9579.biliflow.player.VideoPlayer
-import io.github.roc9579.biliflow.player.loadCoverFrame
+import io.github.roc9579.biliflow.ui.components.DanmakuLayer
 import io.github.roc9579.biliflow.ui.components.LiquidGlassSurface
 import io.github.roc9579.biliflow.ui.components.rememberGlassRefractionEffect
 import io.github.roc9579.biliflow.ui.components.VideoProgressBar
 import io.github.roc9579.biliflow.ui.account.AccountSheet
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
 /**
@@ -96,7 +92,8 @@ import org.koin.compose.koinInject
 @Composable
 fun FeedScreen(
     repository: FeedRepository = koinInject(),
-    controller: PlayerController = koinInject()
+    controller: PlayerController = koinInject(),
+    pipMode: Boolean = false
 ) {
     val context = LocalContext.current
     val playbackState by controller.state.collectAsState()
@@ -167,6 +164,14 @@ fun FeedScreen(
     var lockProgress by remember { mutableFloatStateOf(0f) }
     var localComments by remember { mutableStateOf(emptyMap<String, List<CommentItem>>()) }
     var glassRects by remember { mutableStateOf(List(6) { Rect.Zero }) }
+    // 清晰度档位：0 表示自动，档位列表只来自 playurl 的 support_formats
+    var qualityQn by remember { mutableStateOf(0) }
+    var currentQn by remember { mutableStateOf(0) }
+    var qualityOptions by remember { mutableStateOf(emptyList<QualityOption>()) }
+    var showQualityPicker by remember { mutableStateOf(false) }
+    // 弹幕：只读公开列表 + 本地开关，默认开启（B 站特色）
+    var danmakuEnabled by remember { mutableStateOf(true) }
+    var danmakuItems by remember { mutableStateOf(emptyList<DanmakuItem>()) }
 
     fun updateGlassRect(index: Int, rect: Rect) {
         if (glassRects[index] != rect) {
@@ -184,19 +189,15 @@ fun FeedScreen(
         }
     }
 
-    // 离线示例的首帧：真实源用远程封面，示例源 / 降级时用本地抽帧兜底
-    val coverFrames by produceState<Map<Int, ImageBitmap>>(initialValue = emptyMap(), fallbackRepository) {
-        val resIds = fallbackRepository.feed(FeedSource.RECOMMEND, 1)
-            .mapNotNull { it.localResId }
-            .distinct()
-        value = withContext(Dispatchers.IO) {
-            resIds.mapNotNull { resId ->
-                loadCoverFrame(
-                    context,
-                    android.net.Uri.parse("android.resource://${context.packageName}/$resId")
-                )?.let { resId to it }
-            }.toMap()
-        }
+    // 切换视频时恢复原始画面缩放、清除手势提示并回到自动清晰度
+    LaunchedEffect(currentVideo?.id) {
+        zoom = 1f
+        gestureHint = null
+        qualityQn = 0
+        currentQn = 0
+        qualityOptions = emptyList()
+        showQualityPicker = false
+        danmakuItems = emptyList()
     }
 
     // 切到新视频时解析播放地址；示例源仍走内置资源，真实源用 DASH 合并播放
@@ -210,9 +211,16 @@ fun FeedScreen(
             return@LaunchedEffect
         }
         try {
-            val streams = activeRepository.resolvePlayback(video)
+            val streams = activeRepository.resolvePlayback(video, 0)
             if (streams != null) {
-                controller.loadStreams(streams, speed = playbackSpeed)
+                qualityOptions = streams.qualities
+                currentQn = streams.currentQn
+                controller.loadStreams(
+                    streams,
+                    speed = playbackSpeed,
+                    title = video.title,
+                    author = "@${video.author}"
+                )
             } else {
                 notice = "无法获取该视频的播放地址"
             }
@@ -221,20 +229,52 @@ fun FeedScreen(
         }
     }
 
+    /** 手动切档：重新请求同一 qn 的公开播放地址，并从当前进度续播，不跳回开头。 */
+    fun switchQuality(qn: Int) {
+        val video = currentVideo ?: return
+        showQualityPicker = false
+        qualityQn = qn
+        scope.launch {
+            try {
+                val streams = activeRepository.resolvePlayback(video, qn)
+                if (streams != null) {
+                    qualityOptions = streams.qualities
+                    currentQn = streams.currentQn
+                    controller.loadStreams(
+                        streams,
+                        speed = playbackSpeed,
+                        startPositionMs = progress.positionMs,
+                        title = video.title,
+                        author = "@${video.author}"
+                    )
+                } else {
+                    notice = "无法获取该清晰度的播放地址"
+                }
+            } catch (e: Exception) {
+                notice = e.message ?: "清晰度切换失败"
+            }
+        }
+    }
+
     LaunchedEffect(playbackSpeed) {
         controller.setSpeed(playbackSpeed)
     }
 
-    // 切换视频时恢复原始画面缩放并清除手势提示
-    LaunchedEffect(currentVideo?.id) {
-        zoom = 1f
-        gestureHint = null
+    // 只读公开弹幕列表：按当前视频加载，接口异常时静默降级为空（不影响刷流）
+    LaunchedEffect(currentVideo?.id, activeRepository) {
+        val video = currentVideo ?: return@LaunchedEffect
+        danmakuItems = try {
+            activeRepository.danmaku(video)
+        } catch (e: Exception) {
+            emptyList()
+        }
     }
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(BiliFlowTokens.Background)
+            // 抖音式 letterbox：视频区域外一律纯黑，不再用封面 / 首帧填充全屏
+            .background(Color.Black)
     ) {
         val w = maxWidth
         val h = maxHeight
@@ -320,43 +360,24 @@ fun FeedScreen(
                     }
                 )
         ) { page ->
-            val item = feedItems[page]
-            val pageCover = item.localResId?.let { coverFrames[it] }
-            Box(modifier = Modifier.fillMaxSize()) {
-                // 模糊底：真实源用远程封面，示例源用本地抽帧；切页时两页画面同时可见
-                if (item.coverUrl.isNotEmpty()) {
-                    AsyncImage(
-                        model = item.coverUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    // 抖音式「熄灯」黑底：视频区域外不留任何封面 / 首帧，
+                    // 仅顶 / 底部给极弱渐变保证叠加的顶栏与文案可读
+                    .background(Color.Black)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Black.copy(alpha = 0.42f),
+                            0.18f to Color.Transparent,
+                            0.74f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = 0.52f)
+                        )
                     )
-                } else {
-                    pageCover?.let { bitmap ->
-                        Image(
-                            bitmap = bitmap,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    BiliFlowTokens.Background.copy(alpha = 0.34f),
-                                    BiliFlowTokens.Background.copy(alpha = 0.22f),
-                                    Color.Black.copy(alpha = 0.58f)
-                                )
-                            )
-                        )
-                )
+            ) {
 
-                // 单例 PlayerView 只在当前稳定页组合，其余页由封面占位兜底
-                if (page == pagerState.settledPage) {
+                // 单例 PlayerView 只在当前稳定页组合；PiP 时改由最上层小窗专用容器承载
+                if (page == pagerState.settledPage && !pipMode) {
                     // 按真实宽高比在屏幕内 fit：横屏占满宽度并居中，竖屏尽量大且保持比例不拉伸
                     val videoAspect = if (videoSize.width > 0 && videoSize.height > 0) {
                         (videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height)
@@ -379,6 +400,13 @@ fun FeedScreen(
                                     scaleX = zoom
                                     scaleY = zoom
                                 }
+                        )
+                        // 弹幕只绘制在视频画面矩形内，黑边区不出现文字；不拦截任何手势
+                        DanmakuLayer(
+                            items = danmakuItems,
+                            positionMs = { controller.player.currentPosition },
+                            enabled = danmakuEnabled,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }
@@ -456,21 +484,101 @@ fun FeedScreen(
                     }
                 }
             }
+            // 清晰度档位入口：沿用顶栏统一基准的圆形玻璃与图标尺寸
             LiquidGlassSurface(
                 shape = CircleShape,
+                onClick = { showQualityPicker = !showQualityPicker },
                 modifier = Modifier.size(topControlSize)
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Search,
-                    contentDescription = "搜索",
+                    imageVector = Icons.Filled.Tune,
+                    contentDescription = "清晰度",
                     tint = BiliFlowTokens.TextPrimary,
                     modifier = Modifier.size(topIconSize)
                 )
             }
         }
 
+        // 4b. 清晰度档位面板：档位完全来自 playurl 的 support_formats，
+        //     只有本次响应实际下发视频流的档位可点，切档后从当前进度续播
+        if (showQualityPicker) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { showQualityPicker = false }
+            )
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
+                contentPadding = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = h * 0.078f, end = sidePadding)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(w * 0.36f)
+                        .clip(RoundedCornerShape(BiliFlowTokens.CornerMedium * 0.7f))
+                        .background(BiliFlowTokens.Background.copy(alpha = 0.88f))
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "清晰度",
+                        color = BiliFlowTokens.TextMuted,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(start = 8.dp, bottom = 2.dp)
+                    )
+                    if (qualityOptions.isEmpty()) {
+                        Text(
+                            text = "当前视频暂无可选档位",
+                            color = BiliFlowTokens.TextPrimary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                        )
+                    }
+                    qualityOptions.forEach { option ->
+                        val selected = option.available && option.qn == currentQn
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(BiliFlowTokens.Capsule))
+                                .then(
+                                    if (option.available) {
+                                        Modifier.clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) { switchQuality(option.qn) }
+                                    } else Modifier
+                                )
+                                .background(
+                                    if (selected) BiliFlowTokens.BiliPink.copy(alpha = 0.30f)
+                                    else Color.Transparent
+                                )
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = if (option.available) option.label else "${option.label} · 需登录",
+                                color = when {
+                                    !option.available -> BiliFlowTokens.TextMuted
+                                    selected -> BiliFlowTokens.BiliPink
+                                    else -> BiliFlowTokens.TextPrimary
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         Text(
-            text = if (activeRepository === fallbackRepository) "M2 · 离线示例" else "M2 · 实时内容",
+            text = if (activeRepository === fallbackRepository) "M3 · 离线示例" else "M3 · 实时内容",
             color = BiliFlowTokens.TextMuted,
             fontSize = 10.sp,
             modifier = Modifier
@@ -667,6 +775,31 @@ fun FeedScreen(
                     color = BiliFlowTokens.TextMuted,
                     fontSize = 10.sp
                 )
+                Spacer(Modifier.height(h * 0.006f))
+                // 弹幕开关与当前画质独立成行，避免长提示文字换行割裂观感
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    LiquidGlassSurface(
+                        shape = RoundedCornerShape(BiliFlowTokens.Capsule),
+                        onClick = { danmakuEnabled = !danmakuEnabled },
+                        highlighted = danmakuEnabled
+                    ) {
+                        Text(
+                            text = if (danmakuEnabled) "弹幕 开" else "弹幕 关",
+                            color = if (danmakuEnabled) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "画质 ${
+                            qualityOptions.find { it.qn == currentQn && it.available }?.shortLabel ?: "自动"
+                        }",
+                        color = BiliFlowTokens.TextMuted,
+                        fontSize = 10.sp
+                    )
+                }
             }
 
             if (showComments) {
@@ -813,6 +946,21 @@ fun FeedScreen(
                     accountVersion++
                 }
             )
+        }
+
+        // 12. 画中画：小窗只保留视频画面，遮住全部交互 UI；播放与状态不中断
+        if (pipMode) {
+            Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+                VideoPlayer(player = controller.player, modifier = Modifier.fillMaxSize())
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { }
+                )
+            }
         }
     }
 }
