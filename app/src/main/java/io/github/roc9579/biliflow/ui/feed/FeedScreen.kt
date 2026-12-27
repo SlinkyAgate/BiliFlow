@@ -1,6 +1,7 @@
 package io.github.roc9579.biliflow.ui.feed
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,7 +50,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
-import coil3.compose.AsyncImage
 import io.github.roc9579.biliflow.data.FeedRepository
 import io.github.roc9579.biliflow.data.FeedSource
 import io.github.roc9579.biliflow.data.model.CommentItem
@@ -115,9 +115,9 @@ fun FeedScreen(
             .background(BiliFlowTokens.Background)
     ) {
         // 模糊底：封面帧铺满裁切 + 模糊 + 深灰蓝遮罩
-        if (coverBitmap != null) {
-            AsyncImage(
-                model = coverBitmap,
+        coverBitmap?.let { bitmap ->
+            Image(
+                bitmap = bitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize().blur(24.dp)
