@@ -44,6 +44,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,9 +67,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
+import coil3.compose.AsyncImage
 import io.github.roc9579.biliflow.data.FeedRepository
 import io.github.roc9579.biliflow.data.FeedSource
+import io.github.roc9579.biliflow.data.SampleFeedRepository
 import io.github.roc9579.biliflow.data.model.CommentItem
+import io.github.roc9579.biliflow.data.model.VideoItem
 import io.github.roc9579.biliflow.player.PlaybackState
 import io.github.roc9579.biliflow.player.PlayerController
 import io.github.roc9579.biliflow.player.VideoPlayer
@@ -78,6 +82,7 @@ import io.github.roc9579.biliflow.ui.components.rememberGlassRefractionEffect
 import io.github.roc9579.biliflow.ui.components.VideoProgressBar
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
@@ -97,10 +102,52 @@ fun FeedScreen(
     val videoSize by controller.videoSize.collectAsState()
 
     var source by remember { mutableStateOf(FeedSource.RECOMMEND) }
-    val videos = remember(source, repository) { repository.feed(source) }
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { videos.size })
-    val currentPage = pagerState.settledPage.coerceIn(0, (videos.size - 1).coerceAtLeast(0))
-    val currentVideo = videos.getOrNull(currentPage)
+    val fallbackRepository = remember { SampleFeedRepository() }
+    // 默认真实数据源；接口不可用 / 风控拦截时降级到离线示例，交互链路始终可用
+    var activeRepository by remember { mutableStateOf<FeedRepository>(repository) }
+    var feedItems by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { feedItems.size })
+    val currentPage = pagerState.settledPage.coerceIn(0, (feedItems.size - 1).coerceAtLeast(0))
+    val currentVideo = feedItems.getOrNull(currentPage)
+    var isLoading by remember { mutableStateOf(false) }
+    var loadedPage by remember { mutableStateOf(1) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    suspend fun loadPage(page: Int, reset: Boolean) {
+        if (isLoading) return
+        isLoading = true
+        try {
+            val list = activeRepository.feed(source, page)
+            if (reset) {
+                feedItems = list
+                pagerState.scrollToPage(0)
+            } else {
+                feedItems = feedItems + list
+            }
+            loadedPage = page
+            if (reset) notice = null
+        } catch (e: Exception) {
+            val message = e.message ?: "内容加载失败"
+            if (reset && feedItems.isEmpty()) {
+                activeRepository = fallbackRepository
+                feedItems = fallbackRepository.feed(source, 1)
+                notice = "接口不可用，已切换到离线示例：$message"
+            } else {
+                notice = message
+            }
+        } finally {
+            isLoading = false
+        }
+    }
+
+    LaunchedEffect(source) { loadPage(1, reset = true) }
+    // 接近当前流末尾时按官方顺序续拉下一页，不做排序 / 加权 / 自研推荐
+    LaunchedEffect(currentPage, feedItems.size) {
+        if (feedItems.isNotEmpty() && currentPage >= feedItems.size - 3 && !isLoading) {
+            loadPage(loadedPage + 1, reset = false)
+        }
+    }
 
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
     var speedBeforeLongPress by remember { mutableFloatStateOf(1f) }
@@ -122,10 +169,9 @@ fun FeedScreen(
         }
     }
 
-    // 预加载示例视频首帧：既作当前页模糊底，也作切页时目标页的预览画面
-    val coverFrames by produceState<Map<Int, ImageBitmap>>(initialValue = emptyMap(), repository) {
-        val resIds = FeedSource.entries
-            .flatMap { repository.feed(it) }
+    // 离线示例的首帧：真实源用远程封面，示例源 / 降级时用本地抽帧兜底
+    val coverFrames by produceState<Map<Int, ImageBitmap>>(initialValue = emptyMap(), fallbackRepository) {
+        val resIds = fallbackRepository.feed(FeedSource.RECOMMEND, 1)
             .mapNotNull { it.localResId }
             .distinct()
         value = withContext(Dispatchers.IO) {
@@ -138,16 +184,26 @@ fun FeedScreen(
         }
     }
 
-    LaunchedEffect(source) {
-        pagerState.scrollToPage(0)
-    }
-
+    // 切到新视频时解析播放地址；示例源仍走内置资源，真实源用 DASH 合并播放
     LaunchedEffect(currentVideo?.id, source) {
         val video = currentVideo ?: return@LaunchedEffect
-        val mediaItem = video.localResId?.let {
-            MediaItem.fromUri("android.resource://${context.packageName}/$it")
-        } ?: MediaItem.fromUri(video.videoUrl)
-        controller.load(mediaItem, speed = playbackSpeed)
+        video.localResId?.let { resId ->
+            controller.load(
+                MediaItem.fromUri("android.resource://${context.packageName}/$resId"),
+                speed = playbackSpeed
+            )
+            return@LaunchedEffect
+        }
+        try {
+            val streams = activeRepository.resolvePlayback(video)
+            if (streams != null) {
+                controller.loadStreams(streams, speed = playbackSpeed)
+            } else {
+                notice = "无法获取该视频的播放地址"
+            }
+        } catch (e: Exception) {
+            notice = e.message ?: "播放地址解析失败"
+        }
     }
 
     LaunchedEffect(playbackSpeed) {
@@ -249,17 +305,26 @@ fun FeedScreen(
                     }
                 )
         ) { page ->
-            val item = videos[page]
+            val item = feedItems[page]
             val pageCover = item.localResId?.let { coverFrames[it] }
             Box(modifier = Modifier.fillMaxSize()) {
-                // 模糊底：每页用自己的首帧占位，切页时两页画面同时可见
-                pageCover?.let { bitmap ->
-                    Image(
-                        bitmap = bitmap,
+                // 模糊底：真实源用远程封面，示例源用本地抽帧；切页时两页画面同时可见
+                if (item.coverUrl.isNotEmpty()) {
+                    AsyncImage(
+                        model = item.coverUrl,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
+                } else {
+                    pageCover?.let { bitmap ->
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
                 Box(
                     modifier = Modifier
@@ -389,7 +454,7 @@ fun FeedScreen(
         }
 
         Text(
-            text = "M1 · 内置 CC0 示例",
+            text = if (activeRepository === fallbackRepository) "M2 · 离线示例" else "M2 · 实时内容",
             color = BiliFlowTokens.TextMuted,
             fontSize = 10.sp,
             modifier = Modifier
@@ -438,7 +503,20 @@ fun FeedScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     LiquidGlassSurface(
                         shape = CircleShape,
-                        onClick = { likedIds = likedIds + currentVideo.id },
+                        onClick = {
+                            val videoId = currentVideo.id
+                            val nextLiked = !liked
+                            // 乐观更新；未登录或接口失败时回滚并给出提示
+                            likedIds = if (nextLiked) likedIds + videoId else likedIds - videoId
+                            scope.launch {
+                                try {
+                                    activeRepository.like(currentVideo, nextLiked)
+                                } catch (e: Exception) {
+                                    notice = e.message ?: "点赞失败"
+                                    likedIds = if (nextLiked) likedIds - videoId else likedIds + videoId
+                                }
+                            }
+                        },
                         highlighted = liked,
                         onBounds = { updateGlassRect(2, it) },
                         modifier = Modifier.size(controlSize)
@@ -576,20 +654,36 @@ fun FeedScreen(
             }
 
             if (showComments) {
-                val merged = localComments[currentVideo.id].orEmpty() + repository.comments(currentVideo.id)
+                val remoteComments by produceState<List<CommentItem>>(
+                    initialValue = emptyList(),
+                    currentVideo.id,
+                    showComments
+                ) {
+                    value = try {
+                        activeRepository.comments(currentVideo)
+                    } catch (e: Exception) {
+                        emptyList()
+                    }
+                }
+                val merged = localComments[currentVideo.id].orEmpty() + remoteComments
                 CommentSheet(
                     videoTitle = currentVideo.title,
                     comments = merged,
                     onDismiss = { showComments = false },
                     onAddComment = { text ->
-                        val added = CommentItem(
-                            id = "local-${System.currentTimeMillis()}",
-                            author = "我",
-                            content = text
-                        )
-                        localComments = localComments + (
-                            currentVideo.id to (localComments[currentVideo.id].orEmpty() + added)
-                        )
+                        scope.launch {
+                            val added = try {
+                                activeRepository.addComment(currentVideo, text)
+                                    ?: CommentItem("local-${System.currentTimeMillis()}", "我", text)
+                            } catch (e: Exception) {
+                                notice = e.message ?: "评论发表失败"
+                                // 未登录 / 接口异常时保留本地占位，交互链路仍可验证
+                                CommentItem("local-${System.currentTimeMillis()}", "我（本地）", text)
+                            }
+                            localComments = localComments + (
+                                currentVideo.id to (localComments[currentVideo.id].orEmpty() + added)
+                            )
+                        }
                     }
                 )
             }
@@ -633,7 +727,35 @@ fun FeedScreen(
             else -> Unit
         }
 
-        // 8. 手势状态提示（临时倍速 / 锁定 / 画面缩放）
+        // 8. 数据源状态提示（降级 / 登录 / 风控拦截），数秒后自动消失，点击可立即关闭
+        LaunchedEffect(notice) {
+            if (notice != null) {
+                kotlinx.coroutines.delay(5000)
+                notice = null
+            }
+        }
+        notice?.let { message ->
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
+                contentPadding = 8.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = h * 0.16f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { notice = null }
+            ) {
+                Text(
+                    text = message,
+                    color = BiliFlowTokens.TextPrimary,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
+        // 9. 手势状态提示（临时倍速 / 锁定 / 画面缩放）
         gestureHint?.let { hint ->
             LiquidGlassSurface(
                 shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
@@ -652,7 +774,7 @@ fun FeedScreen(
             }
         }
 
-        // 9. 底部 B 站风格进度条（时间 / 缓冲 / 点击与拖动跳转）
+        // 10. 底部 B 站风格进度条（时间 / 缓冲 / 点击与拖动跳转）
         VideoProgressBar(
             progress = progress,
             onSeek = { controller.seekTo(it) },

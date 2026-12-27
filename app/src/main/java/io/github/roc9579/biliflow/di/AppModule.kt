@@ -1,14 +1,25 @@
 package io.github.roc9579.biliflow.di
 
+import io.github.roc9579.biliflow.data.BiliFeedRepository
 import io.github.roc9579.biliflow.data.FeedRepository
-import io.github.roc9579.biliflow.data.SampleFeedRepository
+import io.github.roc9579.biliflow.data.remote.BiliApiClient
+import io.github.roc9579.biliflow.data.remote.BuvidProvider
+import io.github.roc9579.biliflow.data.remote.CredentialStore
+import io.github.roc9579.biliflow.data.remote.QrLoginClient
+import io.github.roc9579.biliflow.data.remote.WbiSigner
 import io.github.roc9579.biliflow.player.PlayerController
-import okhttp3.OkHttpClient
 import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
 
 val appModule = module {
-    single { OkHttpClient.Builder().build() }
-    single { PlayerController(androidContext()) }
-    single<FeedRepository> { SampleFeedRepository() }
+    // 凭据与网络层：设备指纹、WBI 签名器、统一 API 客户端各自独立
+    single { CredentialStore(androidContext()) }
+    single { BiliApiClient(get()) }
+    single { WbiSigner(get()) }
+    single { BuvidProvider(get(), get()) }
+    single { QrLoginClient(get(), get()) }
+
+    single { PlayerController(androidContext()) { get<CredentialStore>().cookieHeader() } }
+    // M2 默认接真实数据源；示例源保留为离线兜底，由 UI 在异常时切换
+    single<FeedRepository> { BiliFeedRepository(get(), get(), get(), get()) }
 }

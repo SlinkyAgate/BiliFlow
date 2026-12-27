@@ -1,0 +1,126 @@
+package io.github.roc9579.biliflow.data.remote
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+/** 接口业务错误码，携带可直接展示的可读信息。 */
+class BiliApiException(val code: Int, message: String) : Exception(message)
+
+/**
+ * 统一网络入口：集中处理 UA / Referer / Origin / Cookie，并把错误码翻译成可读提示。
+ *
+ * 分层方式参考 BiliPai 的 network-core：请求头策略、签名器、凭据存储各自独立，
+ * 调用方只描述「请求哪个公开接口」，不感知底层鉴权细节。
+ */
+class BiliApiClient(private val credentials: CredentialStore) {
+
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            val request = chain.request()
+            val builder = request.newBuilder().header("User-Agent", BiliEndpoints.UA)
+            // 默认 Referer/Origin 只施加于 B 站自有域名，避免污染其它来源的请求
+            if (usesBiliHeaders(request.url.host)) {
+                builder.header("Referer", BiliEndpoints.REFERER)
+                    .header("Origin", BiliEndpoints.ORIGIN)
+            }
+            val cookie = credentials.cookieHeader()
+            if (cookie.isNotEmpty()) builder.header("Cookie", cookie)
+            chain.proceed(builder.build())
+        }
+        .build()
+
+    /** 普通 GET：参数交给 OkHttp 编码，并检查业务 code。 */
+    suspend fun get(
+        path: String,
+        params: Map<String, String> = emptyMap(),
+        base: String = BiliEndpoints.API
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val url = (base + path).toHttpUrl().newBuilder().apply {
+            params.forEach { (k, v) -> addQueryParameter(k, v) }
+        }.build()
+        requestJson(Request.Builder().url(url).get().build()).also { checkCode(it) }
+    }
+
+    /** 不检查业务 code 的 GET（nav 未登录时返回 -101 但 wbi_img 仍可用）。 */
+    suspend fun getUnchecked(path: String, base: String = BiliEndpoints.API): JSONObject =
+        withContext(Dispatchers.IO) {
+            requestJson(Request.Builder().url(base + path).get().build())
+        }
+
+    /** WBI 签名 GET：encodedQuery 与签名字节严格一致，不再二次编码。 */
+    suspend fun getSigned(path: String, encodedQuery: String): JSONObject = withContext(Dispatchers.IO) {
+        val url = (BiliEndpoints.API + path).toHttpUrl().newBuilder()
+            .encodedQuery(encodedQuery)
+            .build()
+        requestJson(Request.Builder().url(url).get().build()).also { checkCode(it) }
+    }
+
+    /** 写操作表单提交（点赞 / 发评论）。 */
+    suspend fun postForm(path: String, form: Map<String, String>): JSONObject = withContext(Dispatchers.IO) {
+        val body = FormBody.Builder().apply { form.forEach { (k, v) -> add(k, v) } }.build()
+        requestJson(Request.Builder().url(BiliEndpoints.API + path).post(body).build())
+            .also { checkCode(it) }
+    }
+
+    /** 需要读取 Set-Cookie 的 GET（扫码登录轮询）；返回 cookie 头列表 + 响应体。 */
+    suspend fun raw(
+        path: String,
+        params: Map<String, String> = emptyMap(),
+        base: String
+    ): Pair<List<String>, JSONObject> = withContext(Dispatchers.IO) {
+        val url = (base + path).toHttpUrl().newBuilder().apply {
+            params.forEach { (k, v) -> addQueryParameter(k, v) }
+        }.build()
+        client.newCall(Request.Builder().url(url).get().build()).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            val json = try { JSONObject(text) } catch (e: Exception) { JSONObject() }
+            response.headers("Set-Cookie") to json
+        }
+    }
+
+    private fun requestJson(request: Request): JSONObject {
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw BiliApiException(response.code, "HTTP ${response.code}")
+            val text = response.body?.string().orEmpty()
+            return try {
+                JSONObject(text)
+            } catch (e: Exception) {
+                throw BiliApiException(response.code, "响应不是合法 JSON（可能被风控拦截）")
+            }
+        }
+    }
+
+    private fun checkCode(json: JSONObject) {
+        val code = json.optInt("code", 0)
+        if (code != 0) throw BiliApiException(code, readableError(code, json.optString("message")))
+    }
+
+    companion object {
+        fun readableError(code: Int, raw: String): String = when (code) {
+            -101 -> "需要登录后才能使用该功能"
+            -111 -> "CSRF 校验失败，请重新登录"
+            -352 -> "请求被风控拦截（-352），请稍后重试"
+            -412 -> "请求被拦截（-412），请稍后重试"
+            -403 -> "账号权限不足"
+            -509 -> "操作过于频繁，请稍后再试"
+            86038 -> "二维码已过期，请重新获取"
+            else -> raw.ifEmpty { "接口返回错误码 $code" }
+        }
+
+        fun usesBiliHeaders(host: String): Boolean {
+            val h = host.lowercase()
+            return listOf(
+                "bilibili.com", "biliapi.net", "biliapi.com",
+                "hdslb.com", "bilivideo.com", "bilivideo.cn"
+            ).any { h == it || h.endsWith(".$it") }
+        }
+    }
+}

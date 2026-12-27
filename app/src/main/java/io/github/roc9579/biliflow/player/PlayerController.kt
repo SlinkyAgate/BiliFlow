@@ -1,11 +1,17 @@
 package io.github.roc9579.biliflow.player
 
 import android.content.Context
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import io.github.roc9579.biliflow.data.model.PlayStreams
+import io.github.roc9579.biliflow.data.remote.BiliEndpoints
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,10 +29,16 @@ data class PlaybackProgress(
 )
 
 /**
- * App 级全局单例 Player 容器：复用同一个 ExoPlayer，切页只换 MediaItem，
+ * App 级全局单例 Player 容器：复用同一个 ExoPlayer，切页只换播放源，
  * 并通过 StateFlow 对外暴露显式播放状态与进度。
+ *
+ * M2 增加 DASH 音视频合并与 CDN 请求头（Referer / UA / Cookie），
+ * 让真实 playurl 产出的分离流能在同一个播放器里正常播放。
  */
-class PlayerController(context: Context) {
+class PlayerController(
+    context: Context,
+    private val cookieProvider: () -> String = { "" }
+) {
     val player: ExoPlayer = ExoPlayer.Builder(context.applicationContext).build().apply {
         repeatMode = Player.REPEAT_MODE_ONE
     }
@@ -69,13 +81,41 @@ class PlayerController(context: Context) {
         startTicker()
     }
 
+    /** M1 内置示例资源（android.resource://）走原有路径。 */
     fun load(mediaItem: MediaItem, speed: Float = 1f) {
-        _state.value = PlaybackState.Loading
-        _progress.value = PlaybackProgress()
-        player.playbackParameters = PlaybackParameters(speed)
+        beginLoad(speed)
         player.setMediaItem(mediaItem)
         player.prepare()
         player.playWhenReady = true
+    }
+
+    /** M2 真实播放地址：DASH 时把视频流与音频流用 MergingMediaSource 合并。 */
+    fun loadStreams(streams: PlayStreams, speed: Float = 1f) {
+        beginLoad(speed)
+        val headers = buildMap {
+            put("Referer", BiliEndpoints.REFERER)
+            put("Origin", BiliEndpoints.ORIGIN)
+            val cookie = cookieProvider()
+            if (cookie.isNotEmpty()) put("Cookie", cookie)
+        }
+        val factory = DefaultHttpDataSource.Factory()
+            .setUserAgent(BiliEndpoints.UA)
+            .setDefaultRequestProperties(headers)
+        val sourceFactory = ProgressiveMediaSource.Factory(factory)
+        val videoSource = sourceFactory.createMediaSource(MediaItem.fromUri(streams.videoUrl))
+        val merged = streams.audioUrl?.takeIf { it.isNotEmpty() }?.let { audioUrl ->
+            MergingMediaSource(videoSource, sourceFactory.createMediaSource(MediaItem.fromUri(audioUrl)))
+        } ?: videoSource
+        player.setMediaSource(merged)
+        player.prepare()
+        player.playWhenReady = true
+    }
+
+    private fun beginLoad(speed: Float) {
+        _state.value = PlaybackState.Loading
+        _progress.value = PlaybackProgress()
+        _videoSize.value = VideoSize.UNKNOWN
+        player.playbackParameters = PlaybackParameters(speed)
     }
 
     fun togglePlay() {
@@ -110,8 +150,8 @@ class PlayerController(context: Context) {
     private fun syncProgress() {
         _progress.value = PlaybackProgress(
             positionMs = player.currentPosition.coerceAtLeast(0L),
-            durationMs = player.duration.takeIf { it != androidx.media3.common.C.TIME_UNSET } ?: 0L,
-            bufferedMs = player.bufferedPosition.takeIf { it != androidx.media3.common.C.TIME_UNSET } ?: 0L
+            durationMs = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L,
+            bufferedMs = player.bufferedPosition.takeIf { it != C.TIME_UNSET } ?: 0L
         )
     }
 

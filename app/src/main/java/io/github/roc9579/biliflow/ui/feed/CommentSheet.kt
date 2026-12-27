@@ -31,7 +31,7 @@ import androidx.compose.ui.unit.dp
 import io.github.roc9579.biliflow.data.model.CommentItem
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 
-/** 半屏评论抽屉：不打断视频播放；M1 仅在本地维护新增评论，M2 接真实评论接口。 */
+/** 半屏评论抽屉：不打断视频播放；列表来自真实评论接口，发表需登录（未登录时保留本地占位）。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CommentSheet(
@@ -95,7 +95,7 @@ fun CommentSheet(
                     value = draft,
                     onValueChange = { draft = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("写评论（M1 本地占位）") },
+                    placeholder = { Text("写评论（登录后可发表）") },
                     singleLine = true
                 )
                 Spacer(Modifier.padding(horizontal = 8.dp))

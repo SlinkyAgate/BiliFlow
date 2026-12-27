@@ -1,8 +1,10 @@
 package io.github.roc9579.biliflow.data.model
 
 /**
- * 刷流中的一条视频；M1 只包含播放与基础展示所需字段。
- * localResId 仅用于 M1 离线示例；M2 接入真实数据源后使用 videoUrl。
+ * 刷流中的一条视频。
+ *
+ * M1 只含播放与基础展示字段；M2 扩展为可承接真实数据源（bvid/aid/cid/封面/作者头像/时长）。
+ * localResId 仅用于 M1 离线示例与接口失败时的兜底，真实数据使用 coverUrl + resolvePlayback。
  */
 data class VideoItem(
     val id: String,
@@ -11,11 +13,23 @@ data class VideoItem(
     val likeCount: Int,
     val commentCount: Int,
     val videoUrl: String = "",
-    val localResId: Int? = null
+    val localResId: Int? = null,
+    val coverUrl: String = "",
+    val authorAvatar: String = "",
+    val durationSec: Int = 0,
+    val aid: Long = 0L,
+    val cid: Long = 0L,
+    val bvid: String = ""
 )
 
 data class CommentItem(
     val id: String,
     val author: String,
     val content: String
+)
+
+/** playurl 解析结果：视频流必选，DASH 时音频流分离需由播放器合并。 */
+data class PlayStreams(
+    val videoUrl: String,
+    val audioUrl: String? = null
 )
