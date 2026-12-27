@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -420,13 +421,34 @@ fun FeedScreen(
                                     scaleY = zoom
                                 }
                         )
-                        // 弹幕只绘制在视频画面矩形内，黑边区不出现文字；不拦截任何手势
-                        DanmakuLayer(
-                            items = danmakuItems,
-                            positionMs = { controller.player.currentPosition },
-                            enabled = danmakuEnabled,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                    }
+
+                    // 弹幕区上移到「视频画面顶边之上」的黑边里，固定 4 行、不遮挡画面：
+                    // 与画面共用 Center 坐标系，底边始终贴在画面顶边上方 zoneGap 处。
+                    val laneHeight = (w * 0.062f).coerceIn(22.dp, 28.dp)
+                    val zoneGap = 6.dp
+                    // 竖屏长视频上方黑边不足时，压缩到「顶栏 / 状态标签之下 ~ 画面顶边」的可用高度
+                    val upperLetterbox = (h - fitHeight) * 0.5f
+                    val zoneHeight = minOf(
+                        laneHeight * 4,
+                        (upperLetterbox - h * 0.16f - zoneGap).coerceAtLeast(0.dp)
+                    )
+                    if (zoneHeight > 0.dp) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .offset(y = -(fitHeight * 0.5f + zoneGap + zoneHeight * 0.5f))
+                                .fillMaxWidth()
+                                .height(zoneHeight)
+                        ) {
+                            DanmakuLayer(
+                                items = danmakuItems,
+                                positionMs = { controller.player.currentPosition },
+                                enabled = danmakuEnabled,
+                                lanes = 4,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
                 }
 
@@ -634,11 +656,14 @@ fun FeedScreen(
             val actionGap = (h * 0.020f).coerceIn(12.dp, 20.dp)
             val countGap = controlGap * 0.5f
             val countSlotHeight = (h * 0.020f).coerceIn(14.dp, 20.dp)
+            // 右侧栏整体下移：最底部倍速按钮圆心与左下「弹幕 / 画质」胶囊中心同水平基线。
+            // 真机 1080×2400 实测原差约 71px ≈ h * 0.031（末组计数占位造成的抬高量）。
+            val railShift = h * 0.031f
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(end = sidePadding, bottom = contentBottom)
+                    .padding(end = sidePadding, bottom = contentBottom - railShift)
                     // 列宽固定为统一按钮直径：四个圆心与右上角搜索按钮圆心、
                     // 右边缘与进度条时间右缘都落在同一条竖直基线上
                     .width(controlSize),

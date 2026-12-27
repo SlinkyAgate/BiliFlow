@@ -7,15 +7,25 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
@@ -26,13 +36,17 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.roc9579.biliflow.data.model.DanmakuItem
+import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 
 /**
  * Compose Canvas 弹幕引擎：轨道预分配 + 按播放进度驱动，不拦触摸、不参与重组。
  *
- * - 只在视频画面矩形内绘制（由调用方传入的 modifier 决定），黑边上不出现弹幕；
+ * - 由调用方决定绘制矩形：默认整块填充，也可上移到画面上方的黑边区（不遮挡视频）；
+ * - `lanes > 0` 时固定轨道数并铺满区域高度，每行文字在轨道内垂直居中（默认 4 行）；
  * - 滚动 / 顶部 / 底部三类弹幕分轨道排布，同轨按「不追尾」间隔投放，超出轨道数即限制密度；
  * - 位置来自播放器的当前进度，暂停时弹幕同步静止，循环播放时自然重播；
+ * - 柔和浮层效果：上淡下浓的极轻渐变底色、贴画面上沿的分界细线、左右边缘渐隐，
+ *   让黑边里的弹幕不像硬贴上去的一块文字；
  * - 用 rememberInfiniteTransition 只在绘制阶段驱动重绘，避免每帧重组。
  */
 @Composable
@@ -40,6 +54,7 @@ fun DanmakuLayer(
     items: List<DanmakuItem>,
     positionMs: () -> Long,
     enabled: Boolean,
+    lanes: Int = 0,
     modifier: Modifier = Modifier
 ) {
     if (!enabled || items.isEmpty()) return
@@ -55,17 +70,55 @@ fun DanmakuLayer(
         ),
         label = "danmaku tick"
     )
-    BoxWithConstraints(modifier = modifier) {
+    BoxWithConstraints(
+        modifier = modifier
+            // 极轻的浮层底色：上部融入黑边、下部靠近画面处带一点 B 站粉的晕染
+            .background(
+                Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    0.55f to Color.White.copy(alpha = 0.018f),
+                    1f to BiliFlowTokens.BiliPink.copy(alpha = 0.07f)
+                )
+            )
+    ) {
         val widthPx = with(density) { maxWidth.toPx() }
         val heightPx = with(density) { maxHeight.toPx() }
-        val laneHeightPx = with(density) { 30.dp.toPx() }
-        val topPaddingPx = with(density) { 8.dp.toPx() }
-        val bottomPaddingPx = with(density) { 10.dp.toPx() }
-        val laneCount = ((heightPx * 0.62f) / laneHeightPx).toInt().coerceIn(1, 12)
-        val prepared = remember(items, widthPx, heightPx) {
+        // 固定轨道模式下轨道高度由区域高度均分，文字在每条轨道内垂直居中
+        val laneHeightPx = if (lanes > 0) heightPx / lanes else with(density) { 30.dp.toPx() }
+        val topPaddingPx = if (lanes > 0) 0f else with(density) { 8.dp.toPx() }
+        val bottomPaddingPx = if (lanes > 0) 0f else with(density) { 10.dp.toPx() }
+        val laneCount = if (lanes > 0) lanes else ((heightPx * 0.62f) / laneHeightPx).toInt().coerceIn(1, 12)
+        val prepared = remember(items, widthPx, heightPx, laneCount) {
             prepare(items, widthPx, laneCount, laneHeightPx, textMeasurer, density)
         }
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                // 离屏合成 + DstIn 遮罩：弹幕从左右边缘柔和淡入淡出，整体略降不透明度
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            0f to Color.Transparent,
+                            0.07f to Color.White.copy(alpha = 0.9f),
+                            0.93f to Color.White.copy(alpha = 0.9f),
+                            1f to Color.Transparent
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                    // 再叠一层纵向渐隐：上沿柔和淡入、贴画面处略收亮度，四边都不硬切
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.14f to Color.White,
+                            0.9f to Color.White,
+                            1f to Color.White.copy(alpha = 0.85f)
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                }
+        ) {
             val redrawTick = frame
             val nowSec = positionMs() / 1000f
             for (item in prepared) {
@@ -76,14 +129,30 @@ fun DanmakuLayer(
                 } else {
                     (widthPx - item.widthPx) * 0.5f
                 }
+                val textHeight = item.layout.size.height.toFloat()
+                val laneCenterOffset = ((laneHeightPx - textHeight) * 0.5f).coerceAtLeast(0f)
                 val y = if (item.mode == 4) {
-                    heightPx - bottomPaddingPx - (item.lane + 1) * laneHeightPx
+                    heightPx - bottomPaddingPx - (item.lane + 1) * laneHeightPx + laneCenterOffset
                 } else {
-                    topPaddingPx + item.lane * laneHeightPx
+                    topPaddingPx + item.lane * laneHeightPx + laneCenterOffset
                 }
                 drawText(item.layout, topLeft = Offset(x, y))
             }
         }
+        // 贴着画面上沿的一条极淡分界线，让弹幕区与视频画面之间的过渡更自然
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        0f to Color.Transparent,
+                        0.5f to BiliFlowTokens.BiliPink.copy(alpha = 0.32f),
+                        1f to Color.Transparent
+                    )
+                )
+        )
     }
 }
 
