@@ -1,5 +1,9 @@
 package io.github.roc9579.biliflow.ui.feed
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,6 +21,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -26,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.Comment
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.Icon
@@ -39,7 +45,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +55,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -72,7 +79,6 @@ import io.github.roc9579.biliflow.ui.components.rememberGlassRefractionEffect
 import io.github.roc9579.biliflow.ui.components.VideoProgressBar
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
@@ -106,9 +112,11 @@ fun FeedScreen(
     var gestureHint by remember { mutableStateOf<String?>(null) }
     var likedIds by remember { mutableStateOf(emptySet<String>()) }
     var showComments by remember { mutableStateOf(false) }
+    var showSpeedPicker by remember { mutableStateOf(false) }
+    // 长按下滑锁定的实时进度 0..1，驱动右下角速度按钮的圆环动画
+    var lockProgress by remember { mutableFloatStateOf(0f) }
     var localComments by remember { mutableStateOf(emptyMap<String, List<CommentItem>>()) }
     var glassRects by remember { mutableStateOf(List(6) { Rect.Zero }) }
-    val hintScope = rememberCoroutineScope()
 
     fun updateGlassRect(index: Int, rect: Rect) {
         if (glassRects[index] != rect) {
@@ -152,14 +160,6 @@ fun FeedScreen(
     LaunchedEffect(currentVideo?.id) {
         zoom = 1f
         gestureHint = null
-    }
-
-    // 锁定倍速的提示短暂显示后自动收起
-    LaunchedEffect(speedLocked) {
-        if (speedLocked) {
-            kotlinx.coroutines.delay(1800L)
-            gestureHint = null
-        }
     }
 
     BoxWithConstraints(
@@ -211,38 +211,24 @@ fun FeedScreen(
                     speedLocked = false
                     speedBeforeLongPress = 1f
                     playbackSpeed = 1f
-                    gestureHint = "已恢复 1.0 倍速 · 下滑可重新锁定"
                 } else {
                     restoreOnLongPress = false
                     val current = controller.player.playbackParameters.speed
                     speedBeforeLongPress = current
                     playbackSpeed = (current * 2f).coerceAtMost(4f)
-                    gestureHint = "${formatSpeed(playbackSpeed)} 倍速 · 下滑锁定"
                 }
             },
             onLongPressEnd = { locked ->
-                when {
-                    locked -> {
-                        // 恢复模式下下滑则重新锁定到 2 倍速，而非停留在 1 倍速
-                        if (restoreOnLongPress) playbackSpeed = 2f
-                        speedLocked = true
-                        gestureHint = "倍速已锁定 ${formatSpeed(playbackSpeed)}"
-                    }
-                    restoreOnLongPress -> {
-                        // 解除锁定后松手：保持 1 倍速，不回到长按前的速度
-                        gestureHint = "倍速已恢复 1.0"
-                        hintScope.launch {
-                            kotlinx.coroutines.delay(1500L)
-                            gestureHint = null
-                        }
-                    }
-                    else -> {
-                        playbackSpeed = speedBeforeLongPress
-                        gestureHint = null
-                    }
+                if (locked) {
+                    // 恢复模式下下滑则重新锁定到 2 倍速，而非停留在 1 倍速
+                    if (restoreOnLongPress) playbackSpeed = 2f
+                    speedLocked = true
+                } else {
+                    playbackSpeed = speedBeforeLongPress
                 }
                 restoreOnLongPress = false
             },
+            onLockProgress = { lockProgress = it },
             onZoom = { value ->
                 zoom = value
                 gestureHint = if (value > 1.01f) "画面 ${"%.1f".format(value)}x" else null
@@ -499,26 +485,48 @@ fun FeedScreen(
                         )
                     }
                 }
-                // 倍速：与其它三个同样为圆形玻璃，计数位留空
+                // 倍速：圆形玻璃 + 长按下滑时外圈圆环动画（走满一圈即表示锁定就绪），点击弹出档位面板
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    LiquidGlassSurface(
-                        shape = CircleShape,
-                        onClick = {
-                            speedLocked = false
-                            gestureHint = null
-                            playbackSpeed = if (playbackSpeed == 1f) 2f else 1f
-                        },
-                        highlighted = playbackSpeed != 1f || speedLocked,
-                        onBounds = { updateGlassRect(4, it) },
-                        modifier = Modifier.size(controlSize)
+                    val ringMargin = (w * 0.028f).coerceIn(8.dp, 14.dp)
+                    val ringStroke = (w * 0.008f).coerceIn(2.dp, 4.dp)
+                    val animatedRing by animateFloatAsState(
+                        targetValue = lockProgress,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "lock ring"
+                    )
+                    Box(
+                        modifier = Modifier.size(controlSize + ringMargin),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = "${formatSpeed(playbackSpeed)}x",
-                            color = if (playbackSpeed == 1f) BiliFlowTokens.TextPrimary else BiliFlowTokens.BiliPink,
-                            fontSize = controlTextSize,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center
-                        )
+                        if (lockProgress > 0f) {
+                            Canvas(modifier = Modifier.fillMaxSize().padding(2.dp)) {
+                                drawArc(
+                                    color = if (lockProgress >= 1f) Color.White else BiliFlowTokens.BiliPink,
+                                    startAngle = -90f,
+                                    sweepAngle = 360f * animatedRing.coerceIn(0f, 1f),
+                                    useCenter = false,
+                                    style = Stroke(width = ringStroke.toPx(), cap = StrokeCap.Round)
+                                )
+                            }
+                        }
+                        LiquidGlassSurface(
+                            shape = CircleShape,
+                            onClick = { showSpeedPicker = !showSpeedPicker },
+                            highlighted = playbackSpeed != 1f || speedLocked,
+                            onBounds = { updateGlassRect(4, it) },
+                            modifier = Modifier.size(controlSize)
+                        ) {
+                            Text(
+                                text = "${formatSpeed(playbackSpeed)}x",
+                                color = if (playbackSpeed == 1f) BiliFlowTokens.TextPrimary else BiliFlowTokens.BiliPink,
+                                fontSize = controlTextSize,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                     Spacer(Modifier.height(countGap))
                     Spacer(Modifier.height(countSlotHeight))
@@ -581,19 +589,32 @@ fun FeedScreen(
             }
         }
 
-        // 7. 播放状态提示（液体玻璃胶囊）
+        // 7. 播放状态提示：暂停时中央改为圆形透明玻璃 + 三角播放按钮（可点击恢复）
         when (playbackState) {
-            PlaybackState.Buffering, PlaybackState.Loading, PlaybackState.Paused -> {
-                val label = when (playbackState) {
-                    PlaybackState.Paused -> "已暂停"
-                    else -> "缓冲中"
+            PlaybackState.Paused -> {
+                val playButtonSize = (w * 0.17f).coerceIn(58.dp, 78.dp)
+                LiquidGlassSurface(
+                    shape = CircleShape,
+                    onClick = { controller.togglePlay() },
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(playButtonSize)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = "播放",
+                        tint = BiliFlowTokens.TextPrimary,
+                        modifier = Modifier.size(playButtonSize * 0.46f)
+                    )
                 }
+            }
+            PlaybackState.Buffering, PlaybackState.Loading -> {
                 LiquidGlassSurface(
                     shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
                     contentPadding = 8.dp,
                     modifier = Modifier.align(Alignment.Center)
                 ) {
-                    Text(text = label, color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
+                    Text(text = "缓冲中", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
                 }
             }
             is PlaybackState.Error -> Text(
@@ -624,10 +645,75 @@ fun FeedScreen(
             }
         }
 
-        // 9. 底部 B 站风格进度条（时间 / 缓冲 / 点击与拖动跳转）
+        // 9. 抖音式倍速档位面板：点击右下角速度按钮弹出，选中项粉色高亮
+        if (showSpeedPicker) {
+            // 点击面板外任意处收起
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { showSpeedPicker = false }
+            )
+            val optionWidth = (w * 0.135f).coerceIn(40.dp, 56.dp)
+            val optionFontSize = (w.value * 0.030f).coerceIn(11f, 14f).sp
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
+                contentPadding = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = h * 0.235f)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(BiliFlowTokens.CornerMedium * 0.7f))
+                        // 加深底色，避免面板文字与画面/文案糊在一起
+                        .background(BiliFlowTokens.Background.copy(alpha = 0.80f))
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(controlGap * 0.5f)
+                ) {
+                    SpeedOptions.forEach { speed ->
+                        val selected = kotlin.math.abs(playbackSpeed - speed) < 0.01f
+                        Box(
+                            modifier = Modifier
+                                .width(optionWidth)
+                                .clip(RoundedCornerShape(BiliFlowTokens.Capsule))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    speedLocked = false
+                                    restoreOnLongPress = false
+                                    playbackSpeed = speed
+                                    showSpeedPicker = false
+                                }
+                                .background(
+                                    if (selected) BiliFlowTokens.BiliPink.copy(alpha = 0.30f)
+                                    else Color.Transparent
+                                )
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${formatSpeed(speed)}x",
+                                color = if (selected) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
+                                fontSize = optionFontSize,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 10. 底部 B 站风格进度条（时间 / 缓冲 / 点击与拖动跳转）
         VideoProgressBar(
             progress = progress,
             onSeek = { controller.seekTo(it) },
+            boosted = playbackSpeed != 1f,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -637,7 +723,12 @@ fun FeedScreen(
     }
 }
 
-private fun formatSpeed(speed: Float): String = "%.1f".format(speed)
+/** 倍速档位文字：去掉尾部的 0 与小数点（1f → "1"，0.75f → "0.75"，1.25f → "1.25"）。 */
+private fun formatSpeed(speed: Float): String =
+    "%.2f".format(speed).trimEnd('0').trimEnd('.').ifEmpty { "1" }
+
+/** 抖音式倍速档位。 */
+private val SpeedOptions = listOf(0.75f, 1f, 1.25f, 1.5f, 2f, 3f)
 
 private fun formatCount(count: Int): String = when {
     count >= 10000 -> "%.1f万".format(count / 10000.0)

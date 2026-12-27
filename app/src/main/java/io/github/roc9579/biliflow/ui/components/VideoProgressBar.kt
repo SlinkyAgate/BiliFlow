@@ -1,5 +1,11 @@
 package io.github.roc9579.biliflow.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -28,10 +34,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -42,15 +55,17 @@ import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 /**
  * B 站播放器风格底部进度条：
  * - 右侧「当前时间 / 总时长」，拖动时切换为预览时间
- * - 三层轨道：半透明剩余、已缓冲浅白、已播放 B 站粉
+ * - 三层轨道：半透明剩余、已缓冲浅白、已播放层（正常速度粉色 / 倍速彩虹流动）
  * - 点击任意位置跳转、横向拖动只预览松手跳转；拖动时轨道加粗 + 白色滑块 + 上方时间气泡
  * - 文字、轨道高度、滑块、气泡尺寸均按屏幕宽度比例自适应，轨道用 weight 占满剩余宽度
+ * - boosted 为真时（非 1 倍速播放）轨道略加粗，已播放层改为横向流动的彩虹渐变
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VideoProgressBar(
     progress: PlaybackProgress,
     onSeek: (Long) -> Unit,
+    boosted: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var dragging by remember { mutableStateOf(false) }
@@ -82,12 +97,17 @@ fun VideoProgressBar(
         val timeFontSize = (w.value * 0.030f).coerceIn(10f, 14f).sp
         val bubbleFontSize = (w.value * 0.046f).coerceIn(15f, 22f).sp
         val timeAreaWidth = (w * 0.30f).coerceIn(104.dp, 150.dp)
-        val barHeight = (w * 0.008f).coerceIn(3.dp, 6.dp)
-        val activeBarHeight = barHeight * 1.7f
+        // 常态轨道整体加宽一点，长按倍速时再略微加粗作为反馈
+        val barHeight = (w * 0.012f).coerceIn(5.dp, 9.dp)
+        val activeBarHeight = barHeight * 1.55f
         val trackTouchHeight = (w * 0.075f).coerceIn(28.dp, 40.dp)
         val thumbSize = (w * 0.032f).coerceIn(10.dp, 16.dp)
         val bubbleOffset = trackTouchHeight * 0.6f
-        val shownBarHeight = if (dragging) activeBarHeight else barHeight
+        val shownBarHeight = when {
+            dragging -> activeBarHeight
+            boosted -> barHeight * 1.35f
+            else -> barHeight
+        }
 
         Row(
             modifier = Modifier
@@ -130,6 +150,18 @@ fun VideoProgressBar(
                     },
                 contentAlignment = Alignment.CenterStart
             ) {
+                val trackWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
+                // 只在绘制阶段读取 state.value，避免每帧重组
+                val rainbowShift = rememberInfiniteTransition(label = "rainbow").animateFloat(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(2200, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart
+                    ),
+                    label = "rainbowShift"
+                )
+
                 // 底色 + 缓冲层 + 已播放层
                 Box(
                     modifier = Modifier
@@ -150,7 +182,22 @@ fun VideoProgressBar(
                             .fillMaxWidth(fraction)
                             .height(shownBarHeight)
                             .clip(RoundedCornerShape(50))
-                            .background(BiliFlowTokens.BiliPink)
+                            .drawBehind {
+                                val brush = if (boosted) {
+                                    Brush.linearGradient(
+                                        colors = RainbowColors,
+                                        start = Offset(trackWidthPx * (rainbowShift.value - 1f), 0f),
+                                        end = Offset(trackWidthPx * rainbowShift.value, 0f),
+                                        tileMode = TileMode.Repeated
+                                    )
+                                } else {
+                                    SolidColor(BiliFlowTokens.BiliPink)
+                                }
+                                drawRoundRect(
+                                    brush = brush,
+                                    cornerRadius = CornerRadius(size.height / 2f, size.height / 2f)
+                                )
+                            }
                     )
                 }
 
@@ -211,6 +258,17 @@ fun VideoProgressBar(
         }
     }
 }
+
+/** 首尾同色，配合 TileMode.Repeated 让彩虹流动无缝循环。 */
+private val RainbowColors = listOf(
+    Color(0xFFFF5E7A),
+    Color(0xFFFFB35C),
+    Color(0xFFFFE66B),
+    Color(0xFF6BE0A8),
+    Color(0xFF5BC8FF),
+    Color(0xFFA97BFF),
+    Color(0xFFFF5E7A)
+)
 
 /** mm:ss，超过一小时用 h:mm:ss，和 B 站控制栏一致。 */
 private fun formatDuration(ms: Long): String {

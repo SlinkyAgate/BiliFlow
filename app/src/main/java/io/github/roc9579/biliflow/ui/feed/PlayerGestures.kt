@@ -27,6 +27,7 @@ internal fun Modifier.playerGestures(
     onDoubleTap: () -> Unit,
     onLongPressStart: () -> Unit,
     onLongPressEnd: (locked: Boolean) -> Unit,
+    onLockProgress: (Float) -> Unit,
     onZoom: (Float) -> Unit,
     currentZoom: () -> Float,
     lockThresholdPx: Float
@@ -78,6 +79,7 @@ internal fun Modifier.playerGestures(
                 pressed.size >= 2 -> {
                     tapValid = false
                     if (longPressFired) {
+                        onLockProgress(0f)
                         onLongPressEnd(locked)
                         longPressFired = false
                     }
@@ -104,11 +106,15 @@ internal fun Modifier.playerGestures(
                     val change = event.changes.firstOrNull { it.id == down.id }
                         ?: event.changes.first()
                     if (change.changedToUp()) {
+                        onLockProgress(0f)
                         onLongPressEnd(locked)
                         change.consume()
                         tapValid = false
                     } else {
-                        if (change.position.y - longPressY > lockThresholdPx) locked = true
+                        // 下滑距离映射到 0..1，驱动右下角速度按钮的圆环动画
+                        val drag = change.position.y - longPressY
+                        onLockProgress((drag / lockThresholdPx).coerceIn(0f, 1f))
+                        if (drag > lockThresholdPx) locked = true
                         event.changes.forEach { it.consume() }
                     }
                 }
@@ -134,6 +140,7 @@ internal fun Modifier.playerGestures(
         if (tapValid && upPos != null) {
             if (waitForSecondTap(doubleTapTimeout, slop)) onDoubleTap() else onTap()
         }
+        onLockProgress(0f)
     }
 }
 
