@@ -2,6 +2,7 @@ package io.github.roc9579.biliflow.data
 
 import io.github.roc9579.biliflow.R
 import io.github.roc9579.biliflow.data.model.CommentItem
+import io.github.roc9579.biliflow.data.model.CommentPage
 import io.github.roc9579.biliflow.data.model.PlayStreams
 import io.github.roc9579.biliflow.data.model.VideoItem
 
@@ -65,10 +66,13 @@ class SampleFeedRepository : FeedRepository {
             FeedSource.TRENDING -> samples.asReversed()
         }
 
-    override suspend fun comments(video: VideoItem, page: Int): List<CommentItem> = listOf(
-        CommentItem("c-1", "示例用户 A", "离线示例评论：网络恢复后这里会显示真实评论。"),
-        CommentItem("c-2", "示例用户 B", "上滑切换很顺手，长视频一键横屏也保留。"),
-        CommentItem("c-3", "示例用户 C", "当前播放的是内置 CC0 示例视频，不含任何个人信息。")
+    override suspend fun comments(video: VideoItem, page: Int): CommentPage = CommentPage(
+        comments = listOf(
+            CommentItem("c-1", "示例用户 A", "离线示例评论：网络恢复后这里会显示真实评论。"),
+            CommentItem("c-2", "示例用户 B", "上滑切换很顺手，长视频一键横屏也保留。"),
+            CommentItem("c-3", "示例用户 C", "当前播放的是内置 CC0 示例视频，不含任何个人信息。")
+        ),
+        totalCount = video.commentCount
     )
 
     override suspend fun like(video: VideoItem, liked: Boolean): Boolean = true

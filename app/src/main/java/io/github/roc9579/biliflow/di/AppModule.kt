@@ -2,6 +2,7 @@ package io.github.roc9579.biliflow.di
 
 import io.github.roc9579.biliflow.data.BiliFeedRepository
 import io.github.roc9579.biliflow.data.FeedRepository
+import io.github.roc9579.biliflow.data.remote.AccountSession
 import io.github.roc9579.biliflow.data.remote.BiliApiClient
 import io.github.roc9579.biliflow.data.remote.BuvidProvider
 import io.github.roc9579.biliflow.data.remote.CredentialStore
@@ -18,6 +19,7 @@ val appModule = module {
     single { WbiSigner(get()) }
     single { BuvidProvider(get(), get()) }
     single { QrLoginClient(get(), get()) }
+    single { AccountSession(get(), get()) }
 
     single { PlayerController(androidContext()) { get<CredentialStore>().cookieHeader() } }
     // M2 默认接真实数据源；示例源保留为离线兜底，由 UI 在异常时切换

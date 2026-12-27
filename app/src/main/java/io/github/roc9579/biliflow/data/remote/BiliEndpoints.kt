@@ -19,6 +19,7 @@ object BiliEndpoints {
     const val REPLY = "/x/v2/reply"
     const val REPLY_ADD = "/x/v2/reply/add"
     const val ARCHIVE_LIKE = "/x/web-interface/archive/like"
+    const val DYNAMIC_FEED_ALL = "/x/polymer/web-dynamic/v1/feed/all"
     const val QR_GENERATE = "/x/passport-login/web/qrcode/generate"
     const val QR_POLL = "/x/passport-login/web/qrcode/poll"
 

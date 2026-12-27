@@ -38,7 +38,8 @@ fun CommentSheet(
     videoTitle: String,
     comments: List<CommentItem>,
     onDismiss: () -> Unit,
-    onAddComment: (String) -> Unit
+    onAddComment: (String) -> Unit,
+    loggedIn: Boolean = false
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var draft by remember { mutableStateOf("") }
@@ -95,7 +96,9 @@ fun CommentSheet(
                     value = draft,
                     onValueChange = { draft = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("写评论（登录后可发表）") },
+                    placeholder = {
+                        Text(if (loggedIn) "说点什么…" else "写评论（登录后可发表）")
+                    },
                     singleLine = true
                 )
                 Spacer(Modifier.padding(horizontal = 8.dp))

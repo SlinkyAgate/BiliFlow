@@ -1,6 +1,7 @@
 package io.github.roc9579.biliflow.data
 
 import io.github.roc9579.biliflow.data.model.CommentItem
+import io.github.roc9579.biliflow.data.model.CommentPage
 import io.github.roc9579.biliflow.data.model.PlayStreams
 import io.github.roc9579.biliflow.data.model.VideoItem
 import io.github.roc9579.biliflow.data.remote.BiliApiClient
@@ -34,7 +35,7 @@ class BiliFeedRepository(
         return when (source) {
             FeedSource.TRENDING -> popular(page, pageSize)
             FeedSource.RECOMMEND -> recommend(page, pageSize)
-            FeedSource.FOLLOWING -> following()
+            FeedSource.FOLLOWING -> following(page, pageSize)
         }
     }
 
@@ -58,13 +59,65 @@ class BiliFeedRepository(
         return parseList(json.optJSONObject("data")?.optJSONArray("item"))
     }
 
-    private fun following(): List<VideoItem> {
+    // 关注动态按官方 offset 顺序翻页，不排序、不加权、不自建推荐
+    private var followingOffset: String? = null
+    private var followingHasMore = true
+
+    private suspend fun following(page: Int, @Suppress("UNUSED_PARAMETER") pageSize: Int): List<VideoItem> {
         if (!credentials.isLoggedIn) {
             throw BiliApiException(-101, "关注流需要登录后才能使用")
         }
-        // 关注流属于用户动态，按官方返回顺序消费；M2 首版先给出明确登录边界，
-        // 动态内容的视频化解析留待下一阶段，避免半成品链路影响主流程。
-        throw BiliApiException(-101, "关注流暂未接入，请先用推荐 / 热门浏览")
+        if (page <= 1) {
+            followingOffset = null
+            followingHasMore = true
+        }
+        if (!followingHasMore) return emptyList()
+        val params = buildMap {
+            put("timezone_offset", "-480")
+            put("type", "video")
+            followingOffset?.let { put("offset", it) }
+        }
+        val json = api.get(BiliEndpoints.DYNAMIC_FEED_ALL, params)
+        val data = json.optJSONObject("data") ?: return emptyList()
+        followingOffset = data.optString("offset").takeIf { it.isNotEmpty() } ?: followingOffset
+        followingHasMore = data.optBoolean("has_more", false)
+        val items = data.optJSONArray("items") ?: return emptyList()
+        return (0 until items.length())
+            .mapNotNull { index -> items.optJSONObject(index)?.toDynamicVideoItem() }
+            .distinctBy { it.id }
+    }
+
+    /** 把「视频型动态」解析成刷流条目；只取官方返回字段，缺失的计数不臆造。 */
+    private fun JSONObject.toDynamicVideoItem(): VideoItem? {
+        val modules = optJSONObject("modules") ?: return null
+        val major = modules.optJSONObject("module_dynamic")?.optJSONObject("major") ?: return null
+        val archive = major.optJSONObject("archive") ?: return null
+        val bvid = archive.optString("bvid")
+        if (bvid.isEmpty()) return null
+        val author = modules.optJSONObject("module_author")
+        val stat = archive.optJSONObject("stat")
+        return VideoItem(
+            id = bvid,
+            bvid = bvid,
+            aid = archive.optLong("aid"),
+            cid = archive.optLong("cid"),
+            title = archive.optString("title").ifEmpty { archive.optString("desc") },
+            author = author?.optString("name").orEmpty().ifEmpty { "UP 主" },
+            authorAvatar = author?.optString("face").orEmpty().https(),
+            coverUrl = archive.optString("cover").https(),
+            likeCount = 0,
+            commentCount = stat?.optInt("reply") ?: 0,
+            durationSec = parseDurationText(archive.optString("duration_text"))
+        )
+    }
+
+    private fun parseDurationText(text: String): Int {
+        val parts = text.split(":").mapNotNull { it.trim().toIntOrNull() }
+        return when (parts.size) {
+            2 -> parts[0] * 60 + parts[1]
+            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+            else -> 0
+        }
     }
 
     private fun parseList(array: JSONArray?): List<VideoItem> {
@@ -121,9 +174,9 @@ class BiliFeedRepository(
         return url.takeIf { it.isNotEmpty() }?.let { PlayStreams(it.https()) }
     }
 
-    override suspend fun comments(video: VideoItem, page: Int): List<CommentItem> {
+    override suspend fun comments(video: VideoItem, page: Int): CommentPage {
         val aid = if (video.aid > 0L) video.aid else view(video.bvid)?.optLong("aid") ?: 0L
-        if (aid <= 0L) return emptyList()
+        if (aid <= 0L) return CommentPage(emptyList())
         val json = api.get(
             BiliEndpoints.REPLY,
             mapOf(
@@ -134,8 +187,10 @@ class BiliFeedRepository(
                 "sort" to "2"
             )
         )
-        val replies = json.optJSONObject("data")?.optJSONArray("replies") ?: return emptyList()
-        return (0 until replies.length()).mapNotNull { index ->
+        val data = json.optJSONObject("data")
+        val replies = data?.optJSONArray("replies") ?: return CommentPage(emptyList())
+        val total = data.optJSONObject("page")?.optInt("count")?.takeIf { it > 0 }
+        val comments = (0 until replies.length()).mapNotNull { index ->
             val item = replies.optJSONObject(index) ?: return@mapNotNull null
             val content = item.optJSONObject("content")?.optString("message").orEmpty()
             if (content.isEmpty()) return@mapNotNull null
@@ -145,6 +200,7 @@ class BiliFeedRepository(
                 content = content
             )
         }
+        return CommentPage(comments, total)
     }
 
     override suspend fun like(video: VideoItem, liked: Boolean): Boolean {

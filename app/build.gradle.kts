@@ -58,12 +58,15 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.11.1")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // 仅用于把官方扫码登录下发的 URL 编码成本地二维码，不联网、不传输任何内容
+    implementation("com.google.zxing:core:3.5.3")
     implementation("io.coil-kt.coil3:coil-compose:3.1.0")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.1.0")
     implementation("io.insert-koin:koin-androidx-compose:4.1.1")
     implementation("androidx.room:room-runtime:2.8.5")
     implementation("androidx.room:room-ktx:2.8.5")
     ksp("androidx.room:room-compiler:2.8.5")
+    testImplementation("junit:junit:4.13.2")
     implementation("dev.chrisbanes.haze:haze:1.6.4")
     implementation("com.airbnb.android:lottie-compose:6.6.10")
 }

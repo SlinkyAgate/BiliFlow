@@ -92,6 +92,22 @@ class CredentialStore(context: Context) {
         }
     }.joinToString("; ")
 
+    /** 只含设备指纹的 Cookie，用于拼接待校验的导入凭据，不混入旧登录态。 */
+    fun deviceCookieHeader(): String = buildList {
+        listOf("buvid3", "buvid4").forEach { key ->
+            get(key)?.takeIf { it.isNotEmpty() }?.let { add("$key=$it") }
+        }
+    }.joinToString("; ")
+
+    /** 退出登录：只清除账号凭据，保留浏览器正常访问也会用的 buvid 设备指纹。 */
+    fun clearLogin() {
+        prefs.edit()
+            .remove("SESSDATA")
+            .remove("bili_jct")
+            .remove("DedeUserID")
+            .apply()
+    }
+
     fun clear() {
         prefs.edit().clear().apply()
     }

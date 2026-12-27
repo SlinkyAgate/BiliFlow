@@ -72,6 +72,7 @@ import io.github.roc9579.biliflow.data.FeedRepository
 import io.github.roc9579.biliflow.data.FeedSource
 import io.github.roc9579.biliflow.data.SampleFeedRepository
 import io.github.roc9579.biliflow.data.model.CommentItem
+import io.github.roc9579.biliflow.data.model.CommentPage
 import io.github.roc9579.biliflow.data.model.VideoItem
 import io.github.roc9579.biliflow.player.PlaybackState
 import io.github.roc9579.biliflow.player.PlayerController
@@ -80,6 +81,7 @@ import io.github.roc9579.biliflow.player.loadCoverFrame
 import io.github.roc9579.biliflow.ui.components.LiquidGlassSurface
 import io.github.roc9579.biliflow.ui.components.rememberGlassRefractionEffect
 import io.github.roc9579.biliflow.ui.components.VideoProgressBar
+import io.github.roc9579.biliflow.ui.account.AccountSheet
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -112,6 +114,9 @@ fun FeedScreen(
     var isLoading by remember { mutableStateOf(false) }
     var loadedPage by remember { mutableStateOf(1) }
     var notice by remember { mutableStateOf<String?>(null) }
+    // 登录态变化后重建当前流（关注流、点赞状态都依赖凭据）
+    var accountVersion by remember { mutableStateOf(0) }
+    var showAccountSheet by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     suspend fun loadPage(page: Int, reset: Boolean) {
@@ -141,7 +146,7 @@ fun FeedScreen(
         }
     }
 
-    LaunchedEffect(source) { loadPage(1, reset = true) }
+    LaunchedEffect(source, accountVersion) { loadPage(1, reset = true) }
     // 接近当前流末尾时按官方顺序续拉下一页，不做排序 / 加权 / 自研推荐
     LaunchedEffect(currentPage, feedItems.size) {
         if (feedItems.isNotEmpty() && currentPage >= feedItems.size - 3 && !isLoading) {
@@ -166,6 +171,16 @@ fun FeedScreen(
     fun updateGlassRect(index: Int, rect: Rect) {
         if (glassRects[index] != rect) {
             glassRects = glassRects.toMutableList().also { it[index] = rect }
+        }
+    }
+
+    // 推荐流 item 的 stat 不含 reply，用评论接口给出的总数回填计数
+    fun updateCommentCount(videoId: String, count: Int) {
+        val index = feedItems.indexOfFirst { it.id == videoId }
+        if (index >= 0 && feedItems[index].commentCount != count) {
+            feedItems = feedItems.toMutableList().also {
+                it[index] = it[index].copy(commentCount = count)
+            }
         }
     }
 
@@ -386,6 +401,7 @@ fun FeedScreen(
         ) {
             LiquidGlassSurface(
                 shape = CircleShape,
+                onClick = { showAccountSheet = true },
                 modifier = Modifier.size(topControlSize)
             ) {
                 Icon(
@@ -654,21 +670,23 @@ fun FeedScreen(
             }
 
             if (showComments) {
-                val remoteComments by produceState<List<CommentItem>>(
-                    initialValue = emptyList(),
+                val commentPage by produceState(
+                    initialValue = CommentPage(emptyList()),
                     currentVideo.id,
                     showComments
                 ) {
                     value = try {
                         activeRepository.comments(currentVideo)
                     } catch (e: Exception) {
-                        emptyList()
+                        CommentPage(emptyList())
                     }
+                    value.totalCount?.let { updateCommentCount(currentVideo.id, it) }
                 }
-                val merged = localComments[currentVideo.id].orEmpty() + remoteComments
+                val merged = localComments[currentVideo.id].orEmpty() + commentPage.comments
                 CommentSheet(
                     videoTitle = currentVideo.title,
                     comments = merged,
+                    loggedIn = activeRepository.isLoggedIn,
                     onDismiss = { showComments = false },
                     onAddComment = { text ->
                         scope.launch {
@@ -785,6 +803,17 @@ fun FeedScreen(
                 // 与屏幕最下方留出一段区域（抖音式），避开系统手势区
                 .padding(bottom = h * 0.030f)
         )
+
+        // 11. 账号面板（扫码 / Cookie 导入 / 凭据管理），由顶栏左侧菜单入口唤起
+        if (showAccountSheet) {
+            AccountSheet(
+                onDismiss = { showAccountSheet = false },
+                onAuthChanged = { message ->
+                    notice = message
+                    accountVersion++
+                }
+            )
+        }
     }
 }
 

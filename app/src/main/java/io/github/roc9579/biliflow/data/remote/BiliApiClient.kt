@@ -31,8 +31,11 @@ class BiliApiClient(private val credentials: CredentialStore) {
                 builder.header("Referer", BiliEndpoints.REFERER)
                     .header("Origin", BiliEndpoints.ORIGIN)
             }
-            val cookie = credentials.cookieHeader()
-            if (cookie.isNotEmpty()) builder.header("Cookie", cookie)
+            // 显式传入的 Cookie（如导入前校验）优先，未指定时才注入本地凭据
+            if (request.header("Cookie") == null) {
+                val cookie = credentials.cookieHeader()
+                if (cookie.isNotEmpty()) builder.header("Cookie", cookie)
+            }
             chain.proceed(builder.build())
         }
         .build()
@@ -53,6 +56,14 @@ class BiliApiClient(private val credentials: CredentialStore) {
     suspend fun getUnchecked(path: String, base: String = BiliEndpoints.API): JSONObject =
         withContext(Dispatchers.IO) {
             requestJson(Request.Builder().url(base + path).get().build())
+        }
+
+    /** 用指定 Cookie 做一次只读校验（Cookie 导入前验证有效性，不落盘）。 */
+    suspend fun getUncheckedWithCookie(path: String, cookie: String): JSONObject =
+        withContext(Dispatchers.IO) {
+            requestJson(
+                Request.Builder().url(BiliEndpoints.API + path).header("Cookie", cookie).get().build()
+            )
         }
 
     /** WBI 签名 GET：encodedQuery 与签名字节严格一致，不再二次编码。 */

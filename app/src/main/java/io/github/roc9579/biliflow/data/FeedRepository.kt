@@ -1,6 +1,7 @@
 package io.github.roc9579.biliflow.data
 
 import io.github.roc9579.biliflow.data.model.CommentItem
+import io.github.roc9579.biliflow.data.model.CommentPage
 import io.github.roc9579.biliflow.data.model.PlayStreams
 import io.github.roc9579.biliflow.data.model.VideoItem
 
@@ -12,7 +13,7 @@ import io.github.roc9579.biliflow.data.model.VideoItem
  */
 interface FeedRepository {
     suspend fun feed(source: FeedSource, page: Int, pageSize: Int = 20): List<VideoItem>
-    suspend fun comments(video: VideoItem, page: Int = 1): List<CommentItem>
+    suspend fun comments(video: VideoItem, page: Int = 1): CommentPage
     suspend fun like(video: VideoItem, liked: Boolean): Boolean
     suspend fun addComment(video: VideoItem, text: String): CommentItem?
     suspend fun resolvePlayback(video: VideoItem): PlayStreams?
