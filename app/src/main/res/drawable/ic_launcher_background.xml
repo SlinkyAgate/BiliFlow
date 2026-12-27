@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    自适应图标背景：深灰蓝斜向渐变 + 右上角极淡的 B 站粉柔光。
-    与 App 内视觉规范（#0F1623 底 + #FB7299 点缀）保持一致。
+    自适应图标背景：深靛紫斜向渐变 + 右上角极淡品红柔光，
+    与霓虹电视前景（ic_launcher_foreground.png）合成后与桌面完整图标一致。
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
@@ -18,8 +18,8 @@
                 android:startY="0"
                 android:endX="108"
                 android:endY="108">
-                <item android:offset="0" android:color="#FF1C2E4B" />
-                <item android:offset="1" android:color="#FF0D1420" />
+                <item android:offset="0" android:color="#FF2B167A" />
+                <item android:offset="1" android:color="#FF090528" />
             </gradient>
         </aapt:attr>
     </path>
@@ -31,8 +31,8 @@
                 android:centerX="84"
                 android:centerY="20"
                 android:gradientRadius="72">
-                <item android:offset="0" android:color="#26FB7299" />
-                <item android:offset="1" android:color="#00FB7299" />
+                <item android:offset="0" android:color="#26FF30C5" />
+                <item android:offset="1" android:color="#00FF30C5" />
             </gradient>
         </aapt:attr>
     </path>

@@ -56,10 +56,14 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -169,6 +173,9 @@ fun FeedScreen(
     var currentQn by remember { mutableStateOf(0) }
     var qualityOptions by remember { mutableStateOf(emptyList<QualityOption>()) }
     var showQualityPicker by remember { mutableStateOf(false) }
+    // 画质面板锚点：记录根容器与画质入口的实际位置，面板才能贴着入口正上方弹出
+    var rootRect by remember { mutableStateOf(Rect.Zero) }
+    var qualityAnchor by remember { mutableStateOf(Rect.Zero) }
     // 弹幕：只读公开列表 + 本地开关，默认开启（B 站特色）
     var danmakuEnabled by remember { mutableStateOf(true) }
     var danmakuItems by remember { mutableStateOf(emptyList<DanmakuItem>()) }
@@ -275,6 +282,11 @@ fun FeedScreen(
             .fillMaxSize()
             // 抖音式 letterbox：视频区域外一律纯黑，不再用封面 / 首帧填充全屏
             .background(Color.Black)
+            // 记录根容器坐标，画质入口的 boundsInRoot 需换算成容器内的相对偏移
+            .onGloballyPositioned {
+                val rect = it.boundsInRoot()
+                if (rootRect != rect) rootRect = rect
+            }
     ) {
         val w = maxWidth
         val h = maxHeight
@@ -289,6 +301,9 @@ fun FeedScreen(
         val controlSize: Dp = rawControlSize * 0.89f
         val iconSize = controlSize * 0.48f
         val controlGap = (w * 0.024f).coerceIn(6.dp, 12.dp)
+        // 底部内容（左下文案 / 右侧栏）统一底边距：删掉手势提示行后一起下移，
+        // 补齐胶囊行与进度条之间原先留出的空档，两者仍处在同一水平基准
+        val contentBottom = h * 0.078f
         val controlTextSize = (w.value * 0.034f).coerceIn(12f, 16f).sp
         val captionTextStyle = MaterialTheme.typography.bodyMedium.copy(
             fontSize = (w.value * 0.036f).coerceIn(13f, 17f).sp,
@@ -508,78 +523,92 @@ fun FeedScreen(
         }
 
         // 4b. 清晰度档位面板：档位完全来自 playurl 的 support_formats，
-        //     只有本次响应实际下发视频流的档位可点，切档后从当前进度续播
-        if (showQualityPicker) {
+        //     只有本次响应实际下发视频流的档位可点，切档后从当前进度续播。
+        //     面板贴着画质入口「正上方」弹出，压住文案不做避让；玻璃改为不透明实底，
+        //     并提到最上层（左下文案声明在其后，默认会盖住面板），避免文字互相重叠。
+        if (showQualityPicker && qualityAnchor != Rect.Zero && rootRect != Rect.Zero) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .zIndex(1f)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) { showQualityPicker = false }
             )
-            // 面板改为贴在左下角画质入口的上方，与入口同侧、边距同基准
-            LiquidGlassSurface(
-                shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
-                contentPadding = 6.dp,
+            val anchorLeft = with(density) { (qualityAnchor.left - rootRect.left).toDp() }
+            val anchorTop = with(density) { (qualityAnchor.top - rootRect.top).toDp() }
+            // 外层 Box 底边固定在「入口顶边 - 6dp」，内容高度自适应向上生长，
+            // 因此无需预先测量面板高度即可稳定贴在入口正上方。
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .navigationBarsPadding()
-                    .padding(start = sidePadding, bottom = h * 0.30f)
+                    .zIndex(1f)
+                    .padding(start = anchorLeft, bottom = h - anchorTop + 6.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .width(w * 0.36f)
-                        .clip(RoundedCornerShape(BiliFlowTokens.CornerMedium * 0.7f))
-                        .background(BiliFlowTokens.Background.copy(alpha = 0.88f))
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                LiquidGlassSurface(
+                    shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
+                    opaque = true,
+                    contentPadding = 6.dp
                 ) {
-                    Text(
-                        text = "清晰度",
-                        color = BiliFlowTokens.TextMuted,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(start = 8.dp, bottom = 2.dp)
-                    )
-                    if (qualityOptions.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .width(w * 0.36f)
+                            .clip(RoundedCornerShape(BiliFlowTokens.CornerMedium * 0.7f))
+                            .background(BiliFlowTokens.Background.copy(alpha = 0.97f))
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         Text(
-                            text = "当前视频暂无可选档位",
-                            color = BiliFlowTokens.TextPrimary,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                            text = "清晰度",
+                            color = BiliFlowTokens.TextMuted,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(start = 8.dp, bottom = 2.dp)
                         )
-                    }
-                    qualityOptions.forEach { option ->
-                        val selected = option.available && option.qn == currentQn
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(BiliFlowTokens.Capsule))
-                                .then(
-                                    if (option.available) {
-                                        Modifier.clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null
-                                        ) { switchQuality(option.qn) }
-                                    } else Modifier
-                                )
-                                .background(
-                                    if (selected) BiliFlowTokens.BiliPink.copy(alpha = 0.30f)
-                                    else Color.Transparent
-                                )
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
+                        if (qualityOptions.isEmpty()) {
                             Text(
-                                text = if (option.available) option.label else "${option.label} · 需登录",
-                                color = when {
-                                    !option.available -> BiliFlowTokens.TextMuted
-                                    selected -> BiliFlowTokens.BiliPink
-                                    else -> BiliFlowTokens.TextPrimary
-                                },
+                                text = "当前视频暂无可选档位",
+                                color = BiliFlowTokens.TextPrimary,
                                 fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
                             )
+                        }
+                        qualityOptions.forEach { option ->
+                            val selected = option.available && option.qn == currentQn
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(BiliFlowTokens.Capsule))
+                                    .then(
+                                        if (option.available) {
+                                            Modifier.clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null
+                                            ) { switchQuality(option.qn) }
+                                        } else Modifier
+                                    )
+                                    .background(
+                                        if (selected) BiliFlowTokens.BiliPink.copy(alpha = 0.30f)
+                                        else Color.Transparent
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    text = if (option.available) option.label else "${option.shortLabel} · 需登录",
+                                    color = when {
+                                        !option.available -> BiliFlowTokens.TextMuted
+                                        selected -> BiliFlowTokens.BiliPink
+                                        else -> BiliFlowTokens.TextPrimary
+                                    },
+                                    // 不可用档位带上「需登录」后缀，略收字号保持单行，
+                                    // 避免面板被换行撑高、多遮挡一块画面
+                                    fontSize = if (option.available) 12.sp else 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
                         }
                     }
                 }
@@ -609,7 +638,7 @@ fun FeedScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(end = sidePadding, bottom = h * 0.105f)
+                    .padding(end = sidePadding, bottom = contentBottom)
                     // 列宽固定为统一按钮直径：四个圆心与右上角搜索按钮圆心、
                     // 右边缘与进度条时间右缘都落在同一条竖直基线上
                     .width(controlSize),
@@ -761,7 +790,7 @@ fun FeedScreen(
                     .navigationBarsPadding()
                     .padding(
                         start = sidePadding,
-                        bottom = h * 0.105f,
+                        bottom = contentBottom,
                         end = sidePadding + controlSize + controlGap
                     )
             ) {
@@ -782,13 +811,8 @@ fun FeedScreen(
                         style = countStyle.copy(shadow = Shadow(Color.Black.copy(alpha = 0.6f), blurRadius = 3f))
                     )
                 }
-                Spacer(Modifier.height(h * 0.006f))
-                Text(
-                    text = "上滑切换 · 单击暂停 · 双击评论 · 长按倍速 · 捏合缩放",
-                    color = BiliFlowTokens.TextMuted,
-                    fontSize = 10.sp
-                )
-                Spacer(Modifier.height(h * 0.006f))
+                // 手势提示文案已移除，留白由下方胶囊行与进度条上移补齐
+                Spacer(Modifier.height(h * 0.010f))
                 // 弹幕开关与画质调节独立成行：两个等高同款胶囊，间距沿用统一基准
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -811,7 +835,9 @@ fun FeedScreen(
                     LiquidGlassSurface(
                         shape = RoundedCornerShape(BiliFlowTokens.Capsule),
                         onClick = { showQualityPicker = !showQualityPicker },
-                        highlighted = showQualityPicker
+                        highlighted = showQualityPicker,
+                        // 记录入口实际位置，供面板贴在其正上方
+                        onBounds = { if (qualityAnchor != it) qualityAnchor = it }
                     ) {
                         Text(
                             text = "画质 ${

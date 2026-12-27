@@ -46,6 +46,8 @@ fun LiquidGlassSurface(
     shape: RoundedCornerShape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
     tint: Color = BiliFlowTokens.Surface,
     highlighted: Boolean = false,
+    // 不透明玻璃：弹层专用，避免背后的文案透过玻璃与弹层文字重叠
+    opaque: Boolean = false,
     contentPadding: Dp = 0.dp,
     onBounds: ((Rect) -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
@@ -55,13 +57,24 @@ fun LiquidGlassSurface(
     } else {
         tint
     }
-    val glassBrush = Brush.verticalGradient(
-        colorStops = arrayOf(
-            0.0f to Color.White.copy(alpha = 0.12f),
-            0.45f to baseTint.copy(alpha = 0.20f),
-            1.0f to baseTint.copy(alpha = 0.38f)
+    val glassBrush = if (opaque) {
+        // 深色实底 + 极弱顶部反光：保留玻璃质感但完全不透视
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.0f to Color(0xFF262038),
+                0.45f to Color(0xFF171426),
+                1.0f to Color(0xFF0F0D1C)
+            )
         )
-    )
+    } else {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.0f to Color.White.copy(alpha = 0.12f),
+                0.45f to baseTint.copy(alpha = 0.20f),
+                1.0f to baseTint.copy(alpha = 0.38f)
+            )
+        )
+    }
     val rimBrush = Brush.linearGradient(
         colorStops = arrayOf(
             0.0f to Color.White.copy(alpha = 0.42f),

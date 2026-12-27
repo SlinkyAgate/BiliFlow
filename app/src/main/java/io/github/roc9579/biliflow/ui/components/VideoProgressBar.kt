@@ -100,7 +100,9 @@ fun VideoProgressBar(
         val sidePadding = horizontalPadding
         val timeFontSize = (w.value * 0.030f).coerceIn(10f, 14f).sp
         val bubbleFontSize = (w.value * 0.046f).coerceIn(15f, 22f).sp
-        val timeAreaWidth = (w * 0.30f).coerceIn(104.dp, 150.dp)
+        // 时间区按文字实际宽度收紧，去掉轨道末端与时间之间的大片空白；
+        // 文字仍靠右与右侧圆形按钮右缘对齐，轨道因此向时间方向补齐
+        val timeAreaWidth = (w * 0.24f).coerceIn(84.dp, 120.dp)
         // 常态保持细轨道，仅拖动时加粗作为反馈
         val barHeight = (w * 0.008f).coerceIn(3.dp, 6.dp)
         val activeBarHeight = barHeight * 1.7f
@@ -234,7 +236,7 @@ fun VideoProgressBar(
                 }
             }
 
-            Spacer(Modifier.width(w * 0.02f))
+            Spacer(Modifier.width(w * 0.012f))
             // 当前时间 / 总时长：固定在轨道右侧，靠右对齐避免拖动时轨道抖动
             Row(
                 modifier = Modifier.width(timeAreaWidth),
