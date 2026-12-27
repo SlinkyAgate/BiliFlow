@@ -23,6 +23,9 @@ captures/
 *.keystore
 keystore.properties
 
+# WorkBuddy workspace data
+.workbuddy/
+
 # OS
 .DS_Store
 Thumbs.db
