@@ -38,6 +38,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +69,7 @@ import io.github.roc9579.biliflow.ui.components.rememberGlassRefractionEffect
 import io.github.roc9579.biliflow.ui.components.VideoProgressBar
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
@@ -94,12 +96,15 @@ fun FeedScreen(
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
     var speedBeforeLongPress by remember { mutableFloatStateOf(1f) }
     var speedLocked by remember { mutableStateOf(false) }
+    // 本次长按是否处于「解除锁定、恢复 1 倍速」模式（供 onLongPressEnd 判定）
+    var restoreOnLongPress by remember { mutableStateOf(false) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var gestureHint by remember { mutableStateOf<String?>(null) }
     var likedIds by remember { mutableStateOf(emptySet<String>()) }
     var showComments by remember { mutableStateOf(false) }
     var localComments by remember { mutableStateOf(emptyMap<String, List<CommentItem>>()) }
     var glassRects by remember { mutableStateOf(List(6) { Rect.Zero }) }
+    val hintScope = rememberCoroutineScope()
 
     fun updateGlassRect(index: Int, rect: Rect) {
         if (glassRects[index] != rect) {
@@ -188,19 +193,43 @@ fun FeedScreen(
             onTap = { controller.togglePlay() },
             onDoubleTap = { showComments = true },
             onLongPressStart = {
-                val current = controller.player.playbackParameters.speed
-                speedBeforeLongPress = current
-                playbackSpeed = (current * 2f).coerceAtMost(4f)
-                gestureHint = "${formatSpeed(playbackSpeed)} 倍速 · 下滑锁定"
+                if (speedLocked) {
+                    // 已锁定倍速：再次长按不再翻倍，直接解除锁定并恢复 1 倍速
+                    restoreOnLongPress = true
+                    speedLocked = false
+                    speedBeforeLongPress = 1f
+                    playbackSpeed = 1f
+                    gestureHint = "已恢复 1.0 倍速 · 下滑可重新锁定"
+                } else {
+                    restoreOnLongPress = false
+                    val current = controller.player.playbackParameters.speed
+                    speedBeforeLongPress = current
+                    playbackSpeed = (current * 2f).coerceAtMost(4f)
+                    gestureHint = "${formatSpeed(playbackSpeed)} 倍速 · 下滑锁定"
+                }
             },
             onLongPressEnd = { locked ->
-                if (locked) {
-                    speedLocked = true
-                    gestureHint = "倍速已锁定 ${formatSpeed(playbackSpeed)}"
-                } else {
-                    playbackSpeed = speedBeforeLongPress
-                    gestureHint = null
+                when {
+                    locked -> {
+                        // 恢复模式下下滑则重新锁定到 2 倍速，而非停留在 1 倍速
+                        if (restoreOnLongPress) playbackSpeed = 2f
+                        speedLocked = true
+                        gestureHint = "倍速已锁定 ${formatSpeed(playbackSpeed)}"
+                    }
+                    restoreOnLongPress -> {
+                        // 解除锁定后松手：保持 1 倍速，不回到长按前的速度
+                        gestureHint = "倍速已恢复 1.0"
+                        hintScope.launch {
+                            kotlinx.coroutines.delay(1500L)
+                            gestureHint = null
+                        }
+                    }
+                    else -> {
+                        playbackSpeed = speedBeforeLongPress
+                        gestureHint = null
+                    }
                 }
+                restoreOnLongPress = false
             },
             onZoom = { value ->
                 zoom = value
@@ -526,14 +555,14 @@ fun FeedScreen(
             }
         }
 
-        // 9. 底部细进度条（抖音式）
+        // 9. 底部 B 站风格进度条（时间 / 缓冲 / 点击与拖动跳转）
         VideoProgressBar(
             progress = progress,
             onSeek = { controller.seekTo(it) },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 2.dp)
+                .padding(bottom = h * 0.006f)
         )
     }
 }

@@ -15,7 +15,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-data class PlaybackProgress(val positionMs: Long = 0L, val durationMs: Long = 0L)
+data class PlaybackProgress(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val bufferedMs: Long = 0L
+)
 
 /**
  * App 级全局单例 Player 容器：复用同一个 ExoPlayer，切页只换 MediaItem，
@@ -97,7 +101,8 @@ class PlayerController(context: Context) {
     private fun syncProgress() {
         _progress.value = PlaybackProgress(
             positionMs = player.currentPosition.coerceAtLeast(0L),
-            durationMs = player.duration.takeIf { it != androidx.media3.common.C.TIME_UNSET } ?: 0L
+            durationMs = player.duration.takeIf { it != androidx.media3.common.C.TIME_UNSET } ?: 0L,
+            bufferedMs = player.bufferedPosition.takeIf { it != androidx.media3.common.C.TIME_UNSET } ?: 0L
         )
     }
 
