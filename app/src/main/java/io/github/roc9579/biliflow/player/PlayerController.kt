@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +37,10 @@ class PlayerController(context: Context) {
     private val _progress = MutableStateFlow(PlaybackProgress())
     val progress: StateFlow<PlaybackProgress> = _progress.asStateFlow()
 
+    /** 当前视频的解码尺寸，用于按真实宽高比排布画面（横屏占满宽度 / 竖屏尽量大且不拉伸）。 */
+    private val _videoSize = MutableStateFlow(VideoSize.UNKNOWN)
+    val videoSize: StateFlow<VideoSize> = _videoSize.asStateFlow()
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var tickerJob: Job? = null
 
@@ -48,6 +53,10 @@ class PlayerController(context: Context) {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             syncState()
             syncProgress()
+        }
+
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            _videoSize.value = videoSize
         }
 
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
