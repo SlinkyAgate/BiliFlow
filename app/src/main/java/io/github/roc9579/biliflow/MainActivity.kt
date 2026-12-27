@@ -5,7 +5,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.WindowCompat
-import io.github.roc9579.biliflow.data.SampleFeedRepository
 import io.github.roc9579.biliflow.ui.feed.FeedScreen
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTheme
 
@@ -16,7 +15,7 @@ class MainActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContent {
             BiliFlowTheme {
-                FeedScreen(repository = SampleFeedRepository())
+                FeedScreen()
             }
         }
     }

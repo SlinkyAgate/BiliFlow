@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.roc9579.biliflow.data.model.CommentItem
+import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 
 /** 半屏评论抽屉：不打断视频播放；M1 仅在本地维护新增评论，M2 接真实评论接口。 */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -45,7 +46,7 @@ fun CommentSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = BiliFlowTokens.Surface
     ) {
         Column(
             modifier = Modifier

@@ -14,6 +14,12 @@
 
 产物：`app/build/outputs/apk/debug/app-debug.apk`。M1 内置 MDN 提供的两段 CC0 公共示例视频（`app/src/main/res/raw/`），离线即可验证刷流手感。
 
+## 架构基线
+
+- Kotlin + Jetpack Compose；OkHttp / Coil / Room / Koin；Media3 (ExoPlayer) 全局单例 + 显式播放状态机。
+- 视觉：暗色深灰蓝底 + B 站粉点缀、20–28dp 圆角、胶囊 Bar、模糊底 + 16:9 完整画面。
+- 侧滑手势暂不实现；Rust 后端仅在登录服务确实需要自建时再引入。
+
 ## 文档
 
 - [需求理解与初步方案](docs/需求方案.md) — 需求复述、产品与交互设计、开源协议与数据源路线、分期路线与风险提示
