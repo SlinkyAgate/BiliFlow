@@ -1,10 +1,11 @@
 package io.github.roc9579.biliflow.ui.feed
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,11 +24,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Comment
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,12 +43,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
@@ -57,14 +62,17 @@ import io.github.roc9579.biliflow.player.PlaybackState
 import io.github.roc9579.biliflow.player.PlayerController
 import io.github.roc9579.biliflow.player.VideoPlayer
 import io.github.roc9579.biliflow.player.loadCoverFrame
+import io.github.roc9579.biliflow.ui.components.LiquidGlassSurface
+import io.github.roc9579.biliflow.ui.components.VideoProgressBar
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
 /**
- * M1 全屏竖屏刷流：App 级单例 Player + 显式状态机 + Haze 磨砂 + 模糊底 16:9 完整画面。
- * 手势：单击暂停、双击点赞、右上角倍速按钮（不做侧滑，避免与切页冲突）。
+ * 抖音式排版 + 液体玻璃控件 + 底部进度条：
+ * 顶部胶囊来源栏、右侧竖排互动栏、左下作者与文案、底部细进度条；
+ * 所有控件尺寸与间距按屏幕宽高比例计算。
  */
 @Composable
 fun FeedScreen(
@@ -73,6 +81,7 @@ fun FeedScreen(
 ) {
     val context = LocalContext.current
     val playbackState by controller.state.collectAsState()
+    val progress by controller.progress.collectAsState()
 
     var source by remember { mutableStateOf(FeedSource.RECOMMEND) }
     val videos = remember(source, repository) { repository.feed(source) }
@@ -88,7 +97,10 @@ fun FeedScreen(
     val coverBitmap by produceState<ImageBitmap?>(initialValue = null, currentVideo?.id) {
         value = currentVideo?.localResId?.let { resId ->
             withContext(Dispatchers.IO) {
-                loadCoverFrame(context, "android.resource://${context.packageName}/$resId".let(android.net.Uri::parse))
+                loadCoverFrame(
+                    context,
+                    android.net.Uri.parse("android.resource://${context.packageName}/$resId")
+                )
             }
         }
     }
@@ -109,27 +121,57 @@ fun FeedScreen(
         controller.setSpeed(playbackSpeed)
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(BiliFlowTokens.Background)
     ) {
-        // 模糊底：封面帧铺满裁切 + 模糊 + 深灰蓝遮罩
+        val w = maxWidth
+        val h = maxHeight
+        val sidePadding = w * 0.038f
+        val actionSize: Dp = (w * 0.125f).coerceIn(46.dp, 62.dp)
+        val smallButtonSize: Dp = actionSize * 0.76f
+        val actionGap = (h * 0.016f).coerceIn(8.dp, 18.dp)
+        val captionMaxWidth = w * 0.70f
+        val captionTextStyle = MaterialTheme.typography.bodyMedium.copy(
+            fontSize = (w.value * 0.036f).coerceIn(13f, 17f).sp,
+            color = BiliFlowTokens.TextPrimary,
+            shadow = Shadow(Color.Black.copy(alpha = 0.65f), blurRadius = 4f)
+        )
+        val authorStyle = captionTextStyle.copy(
+            fontSize = (w.value * 0.042f).coerceIn(15f, 19f).sp,
+            fontWeight = FontWeight.Bold
+        )
+        val countStyle = MaterialTheme.typography.labelMedium.copy(
+            fontSize = (w.value * 0.028f).coerceIn(10f, 13f).sp,
+            color = BiliFlowTokens.TextPrimary,
+            fontWeight = FontWeight.Medium
+        )
+
+        // 1. 模糊底 + 上下渐变压暗，保证文字可读
         coverBitmap?.let { bitmap ->
             Image(
                 bitmap = bitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().blur(24.dp)
+                modifier = Modifier.fillMaxSize().blur(28.dp)
             )
         }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(BiliFlowTokens.Background.copy(alpha = 0.42f))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            BiliFlowTokens.Background.copy(alpha = 0.48f),
+                            BiliFlowTokens.Background.copy(alpha = 0.32f),
+                            Color.Black.copy(alpha = 0.62f)
+                        )
+                    )
+                )
         )
 
-        // 16:9 完整画面居中，不硬裁切
+        // 2. 横屏视频：16:9 完整画面居中，不硬裁切
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
@@ -139,7 +181,7 @@ fun FeedScreen(
             VideoPlayer(player = controller.player, modifier = Modifier.fillMaxSize())
         }
 
-        // 透明分页层承载手势
+        // 3. 透明分页层承载上下滑与单击/双击手势
         VerticalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize()
@@ -157,184 +199,185 @@ fun FeedScreen(
             )
         }
 
-        // 顶部胶囊 Bar（Haze 磨砂）
+        // 4. 顶部胶囊 Bar（左菜单 / 中来源切换 / 右搜索）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .clip(RoundedCornerShape(BiliFlowTokens.Capsule))
-                .background(BiliFlowTokens.Surface.copy(alpha = 0.78f))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = sidePadding, vertical = h * 0.012f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = "BiliFlow",
-                color = BiliFlowTokens.BiliPink,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(start = 12.dp)
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                FeedSource.entries.forEach { option ->
-                    val selected = option == source
-                    Surface(
-                        onClick = { source = option },
-                        shape = RoundedCornerShape(BiliFlowTokens.Capsule),
-                        color = if (selected) BiliFlowTokens.BiliPink else BiliFlowTokens.SurfaceElevated.copy(alpha = 0.7f)
-                    ) {
-                        Text(
-                            text = option.label,
-                            color = if (selected) BiliFlowTokens.TextPrimary else BiliFlowTokens.TextMuted,
-                            fontSize = 13.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                        )
+            LiquidGlassSurface(
+                shape = CircleShape,
+                modifier = Modifier.size(smallButtonSize)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Menu,
+                    contentDescription = "菜单",
+                    tint = BiliFlowTokens.TextPrimary,
+                    modifier = Modifier.size(smallButtonSize * 0.45f)
+                )
+            }
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(BiliFlowTokens.Capsule),
+                contentPadding = 4.dp,
+                modifier = Modifier.weight(1f)
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FeedSource.entries.forEach { option ->
+                        val selected = option == source
+                        LiquidGlassSurface(
+                            onClick = { source = option },
+                            shape = RoundedCornerShape(BiliFlowTokens.Capsule),
+                            highlighted = selected,
+                            tint = if (selected) BiliFlowTokens.BiliPinkSoft else BiliFlowTokens.Surface,
+                            contentPadding = 6.dp,
+                            modifier = Modifier.padding(horizontal = 2.dp)
+                        ) {
+                            Text(
+                                text = option.label,
+                                color = if (selected) BiliFlowTokens.TextPrimary else BiliFlowTokens.TextMuted,
+                                fontSize = (w.value * 0.033f).coerceIn(12f, 15f).sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                            )
+                        }
                     }
                 }
+            }
+            LiquidGlassSurface(
+                shape = CircleShape,
+                modifier = Modifier.size(smallButtonSize)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = "搜索",
+                    tint = BiliFlowTokens.TextPrimary,
+                    modifier = Modifier.size(smallButtonSize * 0.45f)
+                )
             }
         }
 
         Text(
             text = "M1 · 内置 CC0 示例",
             color = BiliFlowTokens.TextMuted,
-            fontSize = 11.sp,
+            fontSize = 10.sp,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .statusBarsPadding()
-                .padding(start = 20.dp, top = 66.dp)
+                .padding(start = sidePadding + 4.dp, top = h * 0.075f)
         )
 
-        Surface(
-            onClick = { playbackSpeed = if (playbackSpeed == 1f) 2f else 1f },
-            shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
-            color = if (playbackSpeed == 1f) {
-                BiliFlowTokens.Surface.copy(alpha = 0.75f)
-            } else {
-                BiliFlowTokens.BiliPink
-            },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(end = 16.dp, top = 60.dp)
-        ) {
-            Text(
-                text = "${playbackSpeed}x 倍速",
-                color = if (playbackSpeed == 1f) BiliFlowTokens.TextMuted else BiliFlowTokens.TextPrimary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-            )
-        }
-
-        when (playbackState) {
-            PlaybackState.Buffering, PlaybackState.Loading -> Text(
-                text = "缓冲中",
-                color = BiliFlowTokens.TextPrimary,
-                fontSize = 13.sp,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .clip(RoundedCornerShape(BiliFlowTokens.CornerMedium))
-                    .background(BiliFlowTokens.Surface.copy(alpha = 0.75f))
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            )
-            PlaybackState.Paused -> Text(
-                text = "已暂停",
-                color = BiliFlowTokens.TextPrimary,
-                fontSize = 13.sp,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .clip(RoundedCornerShape(BiliFlowTokens.CornerMedium))
-                    .background(BiliFlowTokens.Surface.copy(alpha = 0.75f))
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            )
-            is PlaybackState.Error -> Text(
-                text = "播放失败：${(playbackState as PlaybackState.Error).message}",
-                color = MaterialTheme.colorScheme.error,
-                fontSize = 13.sp,
-                modifier = Modifier.align(Alignment.Center)
-            )
-            else -> Unit
-        }
-
+        // 5. 右侧竖排互动栏（抖音式：头像 / 点赞 / 评论 / 倍速）
         if (currentVideo != null) {
-            // 左下信息卡：20dp 圆角 + 磨砂层
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .navigationBarsPadding()
-                    .padding(start = 16.dp, bottom = 24.dp, end = 100.dp)
-                    .clip(RoundedCornerShape(BiliFlowTokens.CornerMedium))
-                    .background(BiliFlowTokens.Surface.copy(alpha = 0.72f))
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-            ) {
-                Text(
-                    text = "@${currentVideo.author}",
-                    color = BiliFlowTokens.BiliPink,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = currentVideo.title,
-                    color = BiliFlowTokens.TextPrimary,
-                    fontSize = 14.sp,
-                    maxLines = 2
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "上滑切换 · 点击暂停 · 双击点赞 · 右上角倍速",
-                    color = BiliFlowTokens.TextMuted,
-                    fontSize = 11.sp
-                )
-            }
-
-            // 右下互动栏
+            val liked = likedIds.contains(currentVideo.id)
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(end = 12.dp, bottom = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .padding(end = sidePadding, bottom = h * 0.075f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(actionGap)
             ) {
-                val liked = likedIds.contains(currentVideo.id)
-                Surface(
-                    onClick = { likedIds = likedIds + currentVideo.id },
+                LiquidGlassSurface(
                     shape = CircleShape,
-                    color = BiliFlowTokens.Surface.copy(alpha = 0.72f)
+                    highlighted = true,
+                    modifier = Modifier.size(actionSize)
+                ) {
+                    Text(
+                        text = "B",
+                        color = BiliFlowTokens.BiliPink,
+                        fontSize = (actionSize.value * 0.42f).sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                LiquidGlassSurface(
+                    shape = CircleShape,
+                    onClick = { likedIds = likedIds + currentVideo.id },
+                    highlighted = liked,
+                    modifier = Modifier.size(actionSize)
                 ) {
                     Icon(
                         imageVector = if (liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                         contentDescription = "点赞",
                         tint = if (liked) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
-                        modifier = Modifier.padding(12.dp).size(28.dp)
+                        modifier = Modifier.size(actionSize * 0.52f)
                     )
                 }
                 Text(
                     text = formatCount(currentVideo.likeCount + if (liked) 1 else 0),
-                    color = BiliFlowTokens.TextPrimary,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 4.dp)
+                    style = countStyle
                 )
-                Spacer(Modifier.height(14.dp))
-                Surface(
-                    onClick = { showComments = true },
+                LiquidGlassSurface(
                     shape = CircleShape,
-                    color = BiliFlowTokens.Surface.copy(alpha = 0.72f)
+                    onClick = { showComments = true },
+                    modifier = Modifier.size(actionSize)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.Comment,
                         contentDescription = "评论",
                         tint = BiliFlowTokens.TextPrimary,
-                        modifier = Modifier.padding(12.dp).size(26.dp)
+                        modifier = Modifier.size(actionSize * 0.50f)
                     )
                 }
                 Text(
                     text = formatCount(currentVideo.commentCount + (localComments[currentVideo.id]?.size ?: 0)),
-                    color = BiliFlowTokens.TextPrimary,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 4.dp)
+                    style = countStyle
+                )
+                Spacer(Modifier.height(2.dp))
+                LiquidGlassSurface(
+                    shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
+                    onClick = { playbackSpeed = if (playbackSpeed == 1f) 2f else 1f },
+                    highlighted = playbackSpeed != 1f,
+                    contentPadding = 6.dp
+                ) {
+                    Text(
+                        text = "${playbackSpeed}x",
+                        color = if (playbackSpeed == 1f) BiliFlowTokens.TextPrimary else BiliFlowTokens.BiliPink,
+                        fontSize = (w.value * 0.030f).coerceIn(11f, 14f).sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            // 6. 左下作者与文案（抖音式直接压在画面上，不加大卡片）
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
+                    .padding(
+                        start = sidePadding,
+                        bottom = h * 0.072f,
+                        end = sidePadding + actionSize + 12.dp
+                    )
+            ) {
+                Text(text = "@${currentVideo.author}", style = authorStyle)
+                Spacer(Modifier.height(h * 0.008f))
+                Text(text = currentVideo.title, style = captionTextStyle, maxLines = 2)
+                Spacer(Modifier.height(h * 0.010f))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Filled.MusicNote,
+                        contentDescription = null,
+                        tint = BiliFlowTokens.TextPrimary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(Modifier.padding(horizontal = 4.dp))
+                    Text(
+                        text = "BiliFlow · 示例音频",
+                        style = countStyle.copy(shadow = Shadow(Color.Black.copy(alpha = 0.6f), blurRadius = 3f))
+                    )
+                }
+                Spacer(Modifier.height(h * 0.006f))
+                Text(
+                    text = "上滑切换 · 点击暂停 · 双击点赞",
+                    color = BiliFlowTokens.TextMuted,
+                    fontSize = 10.sp
                 )
             }
 
@@ -357,6 +400,40 @@ fun FeedScreen(
                 )
             }
         }
+
+        // 7. 播放状态提示（液体玻璃胶囊）
+        when (playbackState) {
+            PlaybackState.Buffering, PlaybackState.Loading, PlaybackState.Paused -> {
+                val label = when (playbackState) {
+                    PlaybackState.Paused -> "已暂停"
+                    else -> "缓冲中"
+                }
+                LiquidGlassSurface(
+                    shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
+                    contentPadding = 8.dp,
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    Text(text = label, color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
+                }
+            }
+            is PlaybackState.Error -> Text(
+                text = "播放失败：${(playbackState as PlaybackState.Error).message}",
+                color = MaterialTheme.colorScheme.error,
+                fontSize = 12.sp,
+                modifier = Modifier.align(Alignment.Center)
+            )
+            else -> Unit
+        }
+
+        // 8. 底部细进度条（抖音式）
+        VideoProgressBar(
+            progress = progress,
+            onSeek = { controller.seekTo(it) },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 2.dp)
+        )
     }
 }
 
