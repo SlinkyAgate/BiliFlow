@@ -51,6 +51,9 @@ import io.github.roc9579.biliflow.data.model.AuthorProfile
 import io.github.roc9579.biliflow.data.model.CustomFeedSpec
 import io.github.roc9579.biliflow.data.model.VideoItem
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
+import io.github.roc9579.biliflow.ui.theme.IosSheetDragHandle
+import io.github.roc9579.biliflow.ui.theme.IosSheetScrim
+import io.github.roc9579.biliflow.ui.theme.IosSheetShape
 import kotlinx.coroutines.launch
 
 /**
@@ -97,7 +100,10 @@ fun AuthorSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = BiliFlowTokens.Surface
+        shape = IosSheetShape,
+        containerColor = BiliFlowTokens.Surface,
+        scrimColor = IosSheetScrim,
+        dragHandle = { IosSheetDragHandle() }
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

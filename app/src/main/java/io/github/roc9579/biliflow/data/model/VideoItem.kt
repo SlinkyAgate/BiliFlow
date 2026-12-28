@@ -23,7 +23,7 @@ data class VideoItem(
     val bvid: String = ""
 )
 
-/** 一条评论；replies 为楼中楼预览，rootId 表示回复所属主评论。 */
+/** 一条评论；replies 为楼中楼预览，rootId 表示回复所属主评论，replyCount 为回复总数。 */
 data class CommentItem(
     val id: String,
     val author: String,
@@ -34,7 +34,8 @@ data class CommentItem(
     val mid: Long = 0L,
     val liked: Boolean = false,
     val replies: List<CommentItem> = emptyList(),
-    val rootId: String = ""
+    val rootId: String = "",
+    val replyCount: Int = 0
 )
 
 /** playurl 返回的清晰度档位；available 表示本次响应实际下发了该档位的视频流。 */

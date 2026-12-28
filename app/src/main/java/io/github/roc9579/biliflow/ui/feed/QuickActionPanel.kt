@@ -54,6 +54,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.roc9579.biliflow.data.model.InteractionState
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
+import io.github.roc9579.biliflow.ui.theme.IosSheetDragHandle
+import io.github.roc9579.biliflow.ui.theme.IosSheetScrim
+import io.github.roc9579.biliflow.ui.theme.IosSheetShape
 
 /**
  * 长按画面中间 1/3 弹出的抖音式「更多」网格面板。
@@ -148,7 +151,10 @@ fun QuickActionPanel(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = BiliFlowTokens.Surface
+        shape = IosSheetShape,
+        containerColor = BiliFlowTokens.Surface,
+        scrimColor = IosSheetScrim,
+        dragHandle = { IosSheetDragHandle() }
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             Text(

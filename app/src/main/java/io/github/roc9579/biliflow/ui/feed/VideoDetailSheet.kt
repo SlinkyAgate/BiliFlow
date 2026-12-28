@@ -1,5 +1,7 @@
 package io.github.roc9579.biliflow.ui.feed
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -50,6 +52,9 @@ import io.github.roc9579.biliflow.data.model.PagePart
 import io.github.roc9579.biliflow.data.model.VideoDetail
 import io.github.roc9579.biliflow.data.model.VideoItem
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
+import io.github.roc9579.biliflow.ui.theme.IosSheetDragHandle
+import io.github.roc9579.biliflow.ui.theme.IosSheetScrim
+import io.github.roc9579.biliflow.ui.theme.IosSheetShape
 import kotlinx.coroutines.launch
 
 /**
@@ -92,7 +97,10 @@ fun VideoDetailSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = BiliFlowTokens.Surface
+        shape = IosSheetShape,
+        containerColor = BiliFlowTokens.Surface,
+        scrimColor = IosSheetScrim,
+        dragHandle = { IosSheetDragHandle() }
     ) {
         Column(
             modifier = Modifier
@@ -149,10 +157,12 @@ fun VideoDetailSheet(
                     lineHeight = 19.sp,
                     maxLines = if (descExpanded) Int.MAX_VALUE else 3,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { descExpanded = !descExpanded }
+                    modifier = Modifier
+                        .animateContentSize(tween(260))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { descExpanded = !descExpanded }
                 )
                 Text(
                     text = if (descExpanded) "收起简介" else "展开简介",

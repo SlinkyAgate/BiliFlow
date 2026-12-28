@@ -34,7 +34,8 @@ object BiliEndpoints {
     const val CARD = "/x/web-interface/card"
     const val SPACE_ARC = "/x/space/wbi/arc/search"
     const val RELATION_MODIFY = "/x/relation/modify"
-    // 评论扩展：回复 / 点赞点踩 / 删除
+    // 评论扩展：楼中楼 / 点赞点踩 / 删除
+    const val REPLY_REPLY = "/x/v2/reply/reply"
     const val REPLY_ACTION = "/x/v2/reply/action"
     const val REPLY_DEL = "/x/v2/reply/del"
     // 账号个人内容：历史 / 稍后再看 / 收藏夹

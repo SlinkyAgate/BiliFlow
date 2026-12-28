@@ -69,12 +69,29 @@ class SampleFeedRepository : FeedRepository {
 
     override suspend fun comments(video: VideoItem, page: Int, sort: String): CommentPage = CommentPage(
         comments = listOf(
-            CommentItem("c-1", "示例用户 A", "离线示例评论：网络恢复后这里会显示真实评论。"),
-            CommentItem("c-2", "示例用户 B", "上滑切换很顺手，长视频一键横屏也保留。"),
-            CommentItem("c-3", "示例用户 C", "当前播放的是内置 CC0 示例视频，不含任何个人信息。")
+            CommentItem(
+                "c-1", "示例用户 A", "离线示例评论：网络恢复后这里会显示真实评论。",
+                timeText = "2分钟前", likeCount = 12, replyCount = 2,
+                replies = listOf(
+                    CommentItem("r-1", "示例用户 B", "离线示例楼中楼预览 1", timeText = "1分钟前", likeCount = 3, rootId = "c-1"),
+                    CommentItem("r-2", "示例用户 C", "离线示例楼中楼预览 2", timeText = "刚刚", likeCount = 1, rootId = "c-1")
+                )
+            ),
+            CommentItem("c-2", "示例用户 B", "上滑切换很顺手，长视频一键横屏也保留。", timeText = "5分钟前", likeCount = 6),
+            CommentItem("c-3", "示例用户 C", "当前播放的是内置 CC0 示例视频，不含任何个人信息。", timeText = "1小时前", likeCount = 2)
         ),
-        totalCount = video.commentCount
+        totalCount = video.commentCount,
+        hasMore = page < 2
     )
+
+    override suspend fun commentReplies(video: VideoItem, rootId: String, page: Int): CommentPage {
+        if (rootId != "c-1" || page > 1) return CommentPage(emptyList())
+        val replies = listOf(
+            CommentItem("r-1", "示例用户 B", "离线示例楼中楼预览 1", timeText = "1分钟前", likeCount = 3, rootId = "c-1"),
+            CommentItem("r-2", "示例用户 C", "离线示例楼中楼预览 2", timeText = "刚刚", likeCount = 1, rootId = "c-1")
+        )
+        return CommentPage(replies, totalCount = replies.size, hasMore = false)
+    }
 
     override suspend fun like(video: VideoItem, liked: Boolean): Boolean = true
 

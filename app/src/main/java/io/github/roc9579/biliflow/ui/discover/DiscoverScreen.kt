@@ -1,5 +1,12 @@
 package io.github.roc9579.biliflow.ui.discover
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -47,6 +54,7 @@ import io.github.roc9579.biliflow.data.model.CustomFeedSpec
 import io.github.roc9579.biliflow.data.model.DiscoverCategory
 import io.github.roc9579.biliflow.data.model.VideoItem
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
+import io.github.roc9579.biliflow.ui.theme.IosMotion
 
 /**
  * 发现页：对齐 B 站「分区 / 排行榜 / 每周必看」的内容广度，同时保留抖音式「点卡片即进刷流」。
@@ -202,35 +210,47 @@ fun DiscoverScreen(
             Spacer(Modifier.height(10.dp))
         }
 
-        if (result.loading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("加载中…", color = BiliFlowTokens.TextMuted, fontSize = 13.sp)
-            }
-        } else if (result.items.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("暂无内容", color = BiliFlowTokens.TextMuted, fontSize = 13.sp)
-            }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(result.items, key = { it.id }) { video ->
-                    DiscoverCard(video) {
-                        val label = when (tab) {
-                            DiscoverTab.Ranking -> "排行榜 · ${RankTypes.find { it.first == rankType }?.second ?: "全部"}"
-                            DiscoverTab.Region -> "分区 · ${Regions.find { it.id == rid }?.name ?: "动画"}"
-                            DiscoverTab.Weekly -> "每周必看"
+        // Tab 切换：iOS 式横向推入推出，列表 / 空态 / 加载态共享同一容器
+        AnimatedContent(
+            targetState = tab,
+            transitionSpec = {
+                val forward = targetState.ordinal > initialState.ordinal
+                (slideInHorizontally(tween(320, easing = IosMotion.Standard)) { if (forward) it / 4 else -it / 4 } +
+                    fadeIn(tween(200))) togetherWith
+                    (slideOutHorizontally(tween(240, easing = IosMotion.Standard)) { if (forward) -it / 4 else it / 4 } +
+                        fadeOut(tween(140)))
+            },
+            label = "discoverTab",
+            modifier = Modifier.fillMaxWidth().weight(1f)
+        ) { currentTab ->
+            when {
+                result.loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("加载中…", color = BiliFlowTokens.TextMuted, fontSize = 13.sp)
+                }
+                result.items.isEmpty() -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("暂无内容", color = BiliFlowTokens.TextMuted, fontSize = 13.sp)
+                }
+                else -> LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(result.items, key = { it.id }) { video ->
+                        DiscoverCard(video) {
+                            val label = when (currentTab) {
+                                DiscoverTab.Ranking -> "排行榜 · ${RankTypes.find { it.first == rankType }?.second ?: "全部"}"
+                                DiscoverTab.Region -> "分区 · ${Regions.find { it.id == rid }?.name ?: "动画"}"
+                                DiscoverTab.Weekly -> "每周必看"
+                            }
+                            val targetRid = if (currentTab == DiscoverTab.Region && rid == 0) 1 else rid
+                            onOpenFeed(
+                                CustomFeedSpec.Discover(currentTab.kind, targetRid, label),
+                                video.id
+                            )
+                            onDismiss()
                         }
-                        val targetRid = if (tab == DiscoverTab.Region && rid == 0) 1 else rid
-                        onOpenFeed(
-                            CustomFeedSpec.Discover(tab.kind, targetRid, label),
-                            video.id
-                        )
-                        onDismiss()
                     }
                 }
             }

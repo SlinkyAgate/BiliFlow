@@ -3,9 +3,12 @@ package io.github.roc9579.biliflow.ui.feed
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -54,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -104,6 +108,7 @@ import io.github.roc9579.biliflow.ui.discover.DiscoverScreen
 import io.github.roc9579.biliflow.ui.drawer.DrawerSheet
 import io.github.roc9579.biliflow.ui.search.SearchScreen
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
+import io.github.roc9579.biliflow.ui.theme.IosMotion
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -516,6 +521,23 @@ fun FeedScreen(
         }
     }
 
+    // 系统返回 / 侧滑返回：按层级逐页关闭当前覆盖层，只有回到主刷流页才退出应用
+    BackHandler(
+        enabled = !pipMode && (
+            showQualityPicker || showComments || showSearch || showDiscover ||
+                showDrawer || customFeed != null
+            )
+    ) {
+        when {
+            showQualityPicker -> showQualityPicker = false
+            showComments -> showComments = false
+            showSearch -> showSearch = false
+            showDiscover -> showDiscover = false
+            showDrawer -> showDrawer = false
+            customFeed != null -> customFeed = null
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -565,6 +587,25 @@ fun FeedScreen(
             rects = glassRects,
             edgePx = refractionEdgePx,
             strengthPx = refractionStrengthPx
+        )
+
+        // iOS 式页面层级视差：全屏页推入时底层刷流向左让位 30% 并缩小压暗；
+        // 抽屉打开时底层缩放并向右侧让出少量空间
+        val pushFraction by animateFloatAsState(
+            targetValue = if (showSearch || showDiscover) 1f else 0f,
+            animationSpec = tween(
+                durationMillis = if (showSearch || showDiscover) IosMotion.PUSH_MS else IosMotion.POP_MS,
+                easing = IosMotion.Standard
+            ),
+            label = "pushParallax"
+        )
+        val drawerFraction by animateFloatAsState(
+            targetValue = if (showDrawer) 1f else 0f,
+            animationSpec = tween(
+                durationMillis = if (showDrawer) IosMotion.PUSH_MS else IosMotion.POP_MS,
+                easing = IosMotion.Standard
+            ),
+            label = "drawerParallax"
         )
 
         // 播放页手势层：横向分区——单击暂停，双击左 1/4 快退 / 右 1/4 快进 / 中间 2/4 评论，
@@ -618,6 +659,22 @@ fun FeedScreen(
             onLongPressCenter = { showQuickActions = true }
         )
 
+        // 底层刷流统一放进可变换容器：全屏页推入 / 抽屉打开时做 iOS 式缩放、视差与圆角裁切
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val scale = 1f - 0.055f * drawerFraction - 0.035f * pushFraction
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = size.width * (0.06f * drawerFraction - 0.30f * pushFraction)
+                    val corner = 26.dp.toPx() * maxOf(drawerFraction, pushFraction)
+                    if (corner > 0.5f) {
+                        shape = RoundedCornerShape(corner.toDp())
+                        clip = true
+                    }
+                }
+        ) {
         // 1. 分页层直接承载每页画面与每页 UI，由 VerticalPager 原生整页滑动驱动抖音式换页；
         //    折射层下移到每页的「视频 + 弹幕」内容层，避免把玻璃控件本身卷进 shader 自折射
         VerticalPager(
@@ -1254,7 +1311,7 @@ fun FeedScreen(
 
 
         Text(
-            text = if (activeRepository === fallbackRepository) "M7 · 离线示例" else "M7 · 实时内容",
+            text = if (activeRepository === fallbackRepository) "M8 · 离线示例" else "M8 · 实时内容",
             color = BiliFlowTokens.TextMuted,
             fontSize = 10.sp,
             modifier = Modifier
@@ -1262,50 +1319,6 @@ fun FeedScreen(
                 .statusBarsPadding()
                 .padding(start = sidePadding, top = h * 0.075f)
         )
-
-        // 评论区：由右侧评论按钮或双击手势唤起（覆盖层，不随页滑动）
-        if (currentVideo != null) {
-            if (showComments) {
-                CommentSheet(
-                    video = currentVideo,
-                    repository = activeRepository,
-                    ownMid = credentials.mid(),
-                    onDismiss = { showComments = false },
-                    onNotice = { notice = it },
-                    onCountLoaded = { updateCommentCount(currentVideo.id, it) },
-                    onOpenLogin = { showAccountSheet = true }
-                )
-            }
-        }
-
-
-        // 8. 数据源状态提示（降级 / 登录 / 风控拦截），数秒后自动消失，点击可立即关闭
-        LaunchedEffect(notice) {
-            if (notice != null) {
-                kotlinx.coroutines.delay(5000)
-                notice = null
-            }
-        }
-        notice?.let { message ->
-            LiquidGlassSurface(
-                shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
-                contentPadding = 8.dp,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = h * 0.16f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { notice = null }
-            ) {
-                Text(
-                    text = message,
-                    color = BiliFlowTokens.TextPrimary,
-                    fontSize = 12.sp
-                )
-            }
-        }
 
         // 9. 手势状态提示（临时倍速 / 锁定 / 画面缩放）
         gestureHint?.let { hint ->
@@ -1326,6 +1339,37 @@ fun FeedScreen(
             }
         }
 
+        // 全屏页推入时底层刷流轻微压暗，形成 iOS 式前后层级
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    drawRect(Color.Black.copy(alpha = 0.22f * pushFraction + 0.16f * drawerFraction))
+                }
+        )
+        } // end 底层刷流（可缩放 / 视差容器）
+
+        // 8. 数据源状态提示（降级 / 登录 / 风控拦截），数秒后自动消失，点击可立即关闭
+        LaunchedEffect(notice) {
+            if (notice != null) {
+                kotlinx.coroutines.delay(5000)
+                notice = null
+            }
+        }
+
+        // 评论区：抖音式 86% 高度面板（底部上滑 / 遮罩淡入 / 可下拉关闭），覆盖层不随页滑动
+        if (currentVideo != null) {
+            CommentSheet(
+                video = currentVideo,
+                repository = activeRepository,
+                ownMid = credentials.mid(),
+                visible = showComments,
+                onDismiss = { showComments = false },
+                onNotice = { notice = it },
+                onCountLoaded = { updateCommentCount(currentVideo.id, it) },
+                onOpenLogin = { showAccountSheet = true }
+            )
+        }
 
         // 11. 账号面板（扫码 / Cookie 导入 / 凭据管理），由顶栏左侧菜单入口唤起
         if (showAccountSheet) {
@@ -1459,13 +1503,21 @@ fun FeedScreen(
                 onOpenAuthorFeed = { spec, videoId ->
                     pendingScrollVideoId = videoId
                     customFeed = spec
+                    showSearch = false
+                    showDiscover = false
                 },
                 onNotice = { notice = it }
             )
         }
 
         // 11a. 全屏搜索页：热搜 / 历史 / 联想 / 分类结果，点结果直接进刷流
-        if (showSearch) {
+        // iOS 式推入：整页从右侧滑入，底层刷流同步向左视差并缩小压暗；返回时反向收回
+        AnimatedVisibility(
+            visible = showSearch,
+            enter = IosMotion.pushEnter(),
+            exit = IosMotion.pushExit(),
+            modifier = Modifier.fillMaxSize().zIndex(2f)
+        ) {
             SearchScreen(
                 repository = activeRepository,
                 settings = settings,
@@ -1475,15 +1527,20 @@ fun FeedScreen(
                     customFeed = spec
                     showSearch = false
                 },
+                // 从搜索结果点作者：保留搜索页在底层，关闭作者面板后回到原搜索结果
                 onOpenAuthor = { mid, name ->
-                    showSearch = false
                     showAuthorSheet = AuthorTarget(mid, name)
                 }
             )
         }
 
         // 11a-2. 发现页：分区排行榜 / 分区最新 / 每周必看，点卡片把整组结果接入刷流
-        if (showDiscover) {
+        AnimatedVisibility(
+            visible = showDiscover,
+            enter = IosMotion.pushEnter(),
+            exit = IosMotion.pushExit(),
+            modifier = Modifier.fillMaxSize().zIndex(2f)
+        ) {
             DiscoverScreen(
                 repository = activeRepository,
                 onDismiss = { showDiscover = false },
@@ -1496,28 +1553,51 @@ fun FeedScreen(
             )
         }
 
-        // 11b. 左侧抽屉：右缘手势或左上菜单唤出，账号卡 / 个人内容 / 设置 / 关于
-        if (showDrawer) {
-            DrawerSheet(
-                profile = profile,
-                loggedIn = activeRepository.isLoggedIn,
-                settings = settings,
-                onDismiss = { showDrawer = false },
-                onOpenAccount = {
-                    showDrawer = false
-                    showAccountSheet = true
-                },
-                onOpenDiscover = { showDiscover = true },
-                onSelectSource = { selected ->
-                    customFeed = null
-                    source = selected
-                },
-                onSelectCustomFeed = { spec -> customFeed = spec },
-                onSettingsChanged = {
-                    autoPlayNext = settings.autoPlayNext
-                    danmakuEnabled = settings.danmakuEnabled
-                }
-            )
+        // 11b. 左侧抽屉：左上菜单唤出，账号卡 / 个人内容 / 设置 / 关于
+        DrawerSheet(
+            visible = showDrawer,
+            profile = profile,
+            loggedIn = activeRepository.isLoggedIn,
+            settings = settings,
+            onDismiss = { showDrawer = false },
+            onOpenAccount = {
+                showDrawer = false
+                showAccountSheet = true
+            },
+            onOpenDiscover = { showDiscover = true },
+            onSelectSource = { selected ->
+                customFeed = null
+                source = selected
+            },
+            onSelectCustomFeed = { spec -> customFeed = spec },
+            onSettingsChanged = {
+                autoPlayNext = settings.autoPlayNext
+                danmakuEnabled = settings.danmakuEnabled
+            }
+        )
+
+        // 8. 数据源状态提示（降级 / 登录 / 风控拦截），浮在所有页面之上，数秒后自动消失
+        notice?.let { message ->
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
+                contentPadding = 8.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(5f)
+                    .statusBarsPadding()
+                    // 评论面板打开时提示条上移到面板上方的视频区域，避免遮住评论标题
+                    .padding(top = if (showComments) h * 0.025f else h * 0.16f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { notice = null }
+            ) {
+                Text(
+                    text = message,
+                    color = BiliFlowTokens.TextPrimary,
+                    fontSize = 12.sp
+                )
+            }
         }
 
         // 12. 画中画：小窗只保留视频画面，遮住全部交互 UI；播放与状态不中断

@@ -276,11 +276,11 @@ class BiliFeedRepository(
     }
 
     override suspend fun commentReplies(video: VideoItem, rootId: String, page: Int): CommentPage {
-        requireLogin()
+        // 楼中楼需走独立的 /x/v2/reply/reply；用 /x/v2/reply 带 root 参数只会返回主楼列表
         val aid = if (video.aid > 0L) video.aid else view(video.bvid)?.optLong("aid") ?: 0L
         if (aid <= 0L) return CommentPage(emptyList())
         val json = api.get(
-            BiliEndpoints.REPLY,
+            BiliEndpoints.REPLY_REPLY,
             mapOf(
                 "type" to "1",
                 "oid" to aid.toString(),
@@ -334,27 +334,27 @@ class BiliFeedRepository(
             }
         val pageObj = data.optJSONObject("page")
         val total = pageObj?.optInt("count")?.takeIf { it > 0 }
-        val num = pageObj?.optInt("num", 1) ?: 1
-        val pages = pageObj?.optInt("pages", 1) ?: 1
-        return CommentPage(comments, total, hasMore = num < pages && comments.isNotEmpty())
+        val num = pageObj?.optInt("num", 1)?.coerceAtLeast(1) ?: 1
+        val size = pageObj?.optInt("size", 20)?.takeIf { it > 0 } ?: 20
+        // 真实响应常只给 num / size / count，没有 pages 字段；按 num * size < count 判断更稳
+        val hasMore = comments.isNotEmpty() && total != null && num * size < total
+        return CommentPage(comments, total, hasMore = hasMore)
     }
 
-    private fun JSONObject.toCommentItem(): CommentItem? {
+    private fun JSONObject.toCommentItem(rootFallback: String? = null): CommentItem? {
         val message = optJSONObject("content")?.optString("message").orEmpty()
         if (message.isEmpty()) return null
         val member = optJSONObject("member")
-        val preview = optJSONObject("reply")?.let { r ->
-            val text = r.optJSONObject("content")?.optString("message").orEmpty()
-            if (text.isEmpty()) emptyList() else listOf(
-                CommentItem(
-                    id = optString("rpid") + "-preview",
-                    author = r.optJSONObject("member")?.optString("uname").orEmpty().ifEmpty { "用户" },
-                    content = text
-                )
-            )
-        }.orEmpty()
+        val rpid = optString("rpid")
+        // 主楼会内嵌最多 3 条楼中楼预览（字段名 replies，不是 reply）
+        val previewArray = optJSONArray("replies")
+        val preview = if (previewArray == null) emptyList() else
+            (0 until minOf(previewArray.length(), 3)).mapNotNull { index ->
+                previewArray.optJSONObject(index)?.toCommentItem(rootFallback = rpid)
+            }
+        val replyCount = optInt("rcount", 0).coerceAtLeast(preview.size)
         return CommentItem(
-            id = optString("rpid"),
+            id = rpid,
             author = member?.optString("uname").orEmpty().ifEmpty { "用户" },
             content = message,
             timeText = relativeTime(optLong("ctime")),
@@ -363,7 +363,8 @@ class BiliFeedRepository(
             mid = member?.optLong("mid") ?: 0L,
             liked = optInt("is_liked", 0) == 1,
             replies = preview,
-            rootId = optString("root")
+            rootId = optString("root").takeUnless { it.isEmpty() || it == "0" } ?: rootFallback.orEmpty(),
+            replyCount = replyCount
         )
     }
 

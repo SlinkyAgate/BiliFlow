@@ -1,5 +1,9 @@
 package io.github.roc9579.biliflow.ui.drawer
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -36,10 +40,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,8 +53,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,6 +69,7 @@ import io.github.roc9579.biliflow.data.SettingsStore
 import io.github.roc9579.biliflow.data.model.CustomFeedSpec
 import io.github.roc9579.biliflow.data.remote.AccountProfile
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
+import io.github.roc9579.biliflow.ui.theme.IosMotion
 
 private enum class DrawerPage { Menu, Settings, About }
 
@@ -70,6 +79,7 @@ private enum class DrawerPage { Menu, Settings, About }
  */
 @Composable
 fun DrawerSheet(
+    visible: Boolean,
     profile: AccountProfile?,
     loggedIn: Boolean,
     settings: SettingsStore,
@@ -81,57 +91,94 @@ fun DrawerSheet(
     onSettingsChanged: () -> Unit
 ) {
     var page by remember { mutableStateOf(DrawerPage.Menu) }
+    // 抽屉开合进度：0 收起、1 完全展开；驱动左侧面板滑入与遮罩淡入
+    val panelProgress = remember { Animatable(0f) }
+    val showContent by remember { derivedStateOf { visible || panelProgress.value > 0.001f } }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(3f)
-    ) {
-        // 遮罩：消费点击，避免穿透到后面的视频手势层
+    LaunchedEffect(visible) {
+        if (visible) {
+            panelProgress.animateTo(1f, tween(IosMotion.PUSH_MS, easing = IosMotion.Standard))
+        } else {
+            panelProgress.animateTo(0f, tween(280, easing = IosMotion.Standard))
+            if (!visible) page = DrawerPage.Menu
+        }
+    }
+
+    // 抽屉内子页优先消费系统返回：先回到菜单，再次返回才关闭抽屉
+    BackHandler(enabled = visible && page != DrawerPage.Menu) { page = DrawerPage.Menu }
+
+    if (showContent) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.62f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) { onDismiss() }
-        )
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .fillMaxHeight()
-                .width(310.dp)
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color(0xFF1B2234),
-                        1f to Color(0xFF0E1320)
-                    )
-                )
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .zIndex(3f)
         ) {
-            when (page) {
-                DrawerPage.Menu -> MenuPage(
-                    profile = profile,
-                    loggedIn = loggedIn,
-                    onDismiss = onDismiss,
-                    onOpenAccount = onOpenAccount,
-                    onOpenDiscover = {
-                        onDismiss()
-                        onOpenDiscover()
+            // 遮罩：随抽屉进度淡入淡出，消费点击避免穿透到播放器手势层
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind { drawRect(Color.Black.copy(alpha = 0.58f * panelProgress.value)) }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = visible
+                    ) { onDismiss() }
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .width(310.dp)
+                    .graphicsLayer { translationX = -(1f - panelProgress.value) * size.width }
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color(0xFF1B2234),
+                            1f to Color(0xFF0E1320)
+                        )
+                    )
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                // 菜单 / 设置 / 关于：iOS 式横向推入推出，按层级方向区分前进与返回
+                AnimatedContent(
+                    targetState = page,
+                    transitionSpec = {
+                        IosMotion.subPageTransform(forward = targetState.ordinal > initialState.ordinal)
                     },
-                    onSelectSource = onSelectSource,
-                    onSelectCustomFeed = onSelectCustomFeed,
-                    onOpenSettings = { page = DrawerPage.Settings },
-                    onOpenAbout = { page = DrawerPage.About }
-                )
-                DrawerPage.Settings -> SettingsPage(
-                    settings = settings,
-                    onBack = { page = DrawerPage.Menu },
-                    onChanged = onSettingsChanged
-                )
-                DrawerPage.About -> AboutPage(onBack = { page = DrawerPage.Menu })
+                    label = "drawerPage",
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                ) { current ->
+                    when (current) {
+                        DrawerPage.Menu -> Column(
+                            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                        ) {
+                            MenuPage(
+                                profile = profile,
+                                loggedIn = loggedIn,
+                                onDismiss = onDismiss,
+                                onOpenAccount = onOpenAccount,
+                                onOpenDiscover = {
+                                    onDismiss()
+                                    onOpenDiscover()
+                                },
+                                onSelectSource = onSelectSource,
+                                onSelectCustomFeed = onSelectCustomFeed,
+                                onOpenSettings = { page = DrawerPage.Settings },
+                                onOpenAbout = { page = DrawerPage.About }
+                            )
+                        }
+                        DrawerPage.Settings -> Box(modifier = Modifier.fillMaxSize()) {
+                            SettingsPage(
+                                settings = settings,
+                                onBack = { page = DrawerPage.Menu },
+                                onChanged = onSettingsChanged
+                            )
+                        }
+                        DrawerPage.About -> Box(modifier = Modifier.fillMaxSize()) {
+                            AboutPage(onBack = { page = DrawerPage.Menu })
+                        }
+                    }
+                }
             }
         }
     }
@@ -544,7 +591,7 @@ private fun SettingSwitchRow(
 private fun AboutPage(onBack: () -> Unit) {
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         SubPageHeader("关于 BiliFlow", onBack)
-        Text("版本 0.6.0 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
+        Text("版本 0.7.0 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
         Spacer(Modifier.height(12.dp))
         AboutBlock(
             "非官方声明",

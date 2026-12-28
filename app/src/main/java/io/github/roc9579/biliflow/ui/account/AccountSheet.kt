@@ -38,6 +38,9 @@ import io.github.roc9579.biliflow.data.remote.QrLoginClient
 import io.github.roc9579.biliflow.data.remote.QrStatus
 import io.github.roc9579.biliflow.data.remote.QrTicket
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
+import io.github.roc9579.biliflow.ui.theme.IosSheetDragHandle
+import io.github.roc9579.biliflow.ui.theme.IosSheetScrim
+import io.github.roc9579.biliflow.ui.theme.IosSheetShape
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -127,7 +130,10 @@ fun AccountSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = BiliFlowTokens.Surface
+        shape = IosSheetShape,
+        containerColor = BiliFlowTokens.Surface,
+        scrimColor = IosSheetScrim,
+        dragHandle = { IosSheetDragHandle() }
     ) {
         Column(
             modifier = Modifier

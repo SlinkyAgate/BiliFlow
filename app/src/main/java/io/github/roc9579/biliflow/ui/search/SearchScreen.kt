@@ -1,5 +1,11 @@
 package io.github.roc9579.biliflow.ui.search
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -58,6 +64,7 @@ import io.github.roc9579.biliflow.data.model.SearchAuthor
 import io.github.roc9579.biliflow.data.model.SearchResult
 import io.github.roc9579.biliflow.data.model.VideoItem
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
+import io.github.roc9579.biliflow.ui.theme.IosMotion
 import kotlinx.coroutines.delay
 
 private val Orders = listOf(
@@ -226,44 +233,60 @@ fun SearchScreen(
         }
         HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
 
-        when {
-            submitted -> ResultsContent(
-                result = result,
-                busy = busy,
-                error = error,
-                tab = tab,
-                order = order,
-                duration = duration,
-                partition = partition,
-                onTab = { tab = it; page = 1; result = SearchResult(); endReached = false },
-                onOrder = { order = it; page = 1; result = SearchResult(); endReached = false },
-                onDuration = { duration = it; page = 1; result = SearchResult(); endReached = false },
-                onPartition = { partition = it; page = 1; result = SearchResult(); endReached = false },
-                onLoadMore = { if (!endReached) page += 1 },
-                onOpenVideo = { video ->
-                    val spec = CustomFeedSpec.Search(query, order, duration, partition, tab)
-                    onOpenSearchFeed(spec, video.id)
-                },
-                onOpenAuthor = onOpenAuthor
-            )
-            query.isNotBlank() -> SuggestContent(
-                suggestions = suggestions,
-                query = query,
-                onPick = { submit(it) }
-            )
-            else -> IdleContent(
-                history = history,
-                hotList = hotList,
-                onPick = { submit(it) },
-                onRemoveHistory = {
-                    settings.removeSearchHistory(it)
-                    history = settings.searchHistory()
-                },
-                onClearHistory = {
-                    settings.clearSearchHistory()
-                    history = emptyList()
-                }
-            )
+        val contentMode = when {
+            submitted -> 2
+            query.isNotBlank() -> 1
+            else -> 0
+        }
+        // 搜索页内部状态切换：历史/热搜 -> 输入联想 -> 搜索结果，iOS 式淡入 + 轻微上移
+        AnimatedContent(
+            targetState = contentMode,
+            transitionSpec = {
+                (fadeIn(tween(220)) + slideInVertically(tween(280, easing = IosMotion.Standard)) { it / 20 }) togetherWith
+                    fadeOut(tween(140))
+            },
+            label = "searchContent",
+            modifier = Modifier.fillMaxWidth().weight(1f)
+        ) { mode ->
+            when (mode) {
+                2 -> ResultsContent(
+                    result = result,
+                    busy = busy,
+                    error = error,
+                    tab = tab,
+                    order = order,
+                    duration = duration,
+                    partition = partition,
+                    onTab = { tab = it; page = 1; result = SearchResult(); endReached = false },
+                    onOrder = { order = it; page = 1; result = SearchResult(); endReached = false },
+                    onDuration = { duration = it; page = 1; result = SearchResult(); endReached = false },
+                    onPartition = { partition = it; page = 1; result = SearchResult(); endReached = false },
+                    onLoadMore = { if (!endReached) page += 1 },
+                    onOpenVideo = { video ->
+                        val spec = CustomFeedSpec.Search(query, order, duration, partition, tab)
+                        onOpenSearchFeed(spec, video.id)
+                    },
+                    onOpenAuthor = onOpenAuthor
+                )
+                1 -> SuggestContent(
+                    suggestions = suggestions,
+                    query = query,
+                    onPick = { submit(it) }
+                )
+                else -> IdleContent(
+                    history = history,
+                    hotList = hotList,
+                    onPick = { submit(it) },
+                    onRemoveHistory = {
+                        settings.removeSearchHistory(it)
+                        history = settings.searchHistory()
+                    },
+                    onClearHistory = {
+                        settings.clearSearchHistory()
+                        history = emptyList()
+                    }
+                )
+            }
         }
     }
 }
@@ -444,19 +467,28 @@ private fun ResultsContent(
         error?.let {
             Text(it, color = BiliFlowTokens.BiliPink, fontSize = 12.sp, modifier = Modifier.padding(16.dp))
         }
-        if (tab == "bili_user") {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(result.authors, key = { it.mid }) { author ->
-                    AuthorRow(author) { onOpenAuthor(author.mid, author.name) }
+        AnimatedContent(
+            targetState = tab,
+            transitionSpec = {
+                fadeIn(tween(200)) togetherWith fadeOut(tween(130))
+            },
+            label = "searchTab",
+            modifier = Modifier.fillMaxWidth().weight(1f)
+        ) { currentTab ->
+            if (currentTab == "bili_user") {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    items(result.authors, key = { it.mid }) { author ->
+                        AuthorRow(author) { onOpenAuthor(author.mid, author.name) }
+                    }
+                    item { LoadMoreRow(busy, result.authors.isNotEmpty()) { onLoadMore() } }
                 }
-                item { LoadMoreRow(busy, result.authors.isNotEmpty()) { onLoadMore() } }
-            }
-        } else {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(result.videos, key = { it.id }) { video ->
-                    VideoRow(video) { onOpenVideo(video) }
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    items(result.videos, key = { it.id }) { video ->
+                        VideoRow(video) { onOpenVideo(video) }
+                    }
+                    item { LoadMoreRow(busy, result.videos.isNotEmpty()) { onLoadMore() } }
                 }
-                item { LoadMoreRow(busy, result.videos.isNotEmpty()) { onLoadMore() } }
             }
         }
     }

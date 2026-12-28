@@ -1,36 +1,59 @@
 package io.github.roc9579.biliflow.ui.feed
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -38,85 +61,112 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import io.github.roc9579.biliflow.data.FeedRepository
 import io.github.roc9579.biliflow.data.model.CommentItem
+import io.github.roc9579.biliflow.data.model.VideoItem
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
+import io.github.roc9579.biliflow.ui.theme.IosMotion
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val Emojis = listOf("😀", "😂", "😍", "👍", "❤️", "🎉", "😭", "🔥", "[doge]", "[笑哭]", "[打call]")
+private val Emojis = listOf(
+    "😀", "😂", "😍", "🥰", "😭", "😡", "👍", "❤️", "🔥", "🎉",
+    "🤔", "😅", "🥺", "👏", "🙏", "[doge]", "[笑哭]", "[打call]"
+)
+
+/** 抖音式评论区配色：近黑蓝底、纯白正文、灰蓝辅助信息，点赞沿用 B 站粉。 */
+private val CommentBackground = Color(0xFF161823)
+private val CommentText = Color(0xFFF4F5F8)
+private val CommentMuted = Color(0xFF8B90A0)
+private val CommentDivider = Color.White.copy(alpha = 0.07f)
 
 /**
- * 半屏评论抽屉：排序（热度 / 时间）、分页加载、楼中楼回复、点赞 / 点踩、删除自己的评论、
- * @ 用户与表情输入；不打断视频播放。
+ * 抖音式评论面板：
+ * - 底部 86% 高度圆角面板 + 遮罩淡入 + spring 上滑，支持下拉关闭；不打断视频播放
+ * - 顶部居中「X 条评论」+ 左侧最热 / 最新切换 + 右侧关闭
+ * - 主楼展示头像 / 昵称 / 正文 / 时间 / 回复 / 点赞（点赞带弹跳），3 条楼中楼预览，
+ *   「展开 N 条回复」按页加载更多；回复任意一条自动定位正确的 root / parent
+ * - 长按评论复制内容并触感反馈；自己的评论支持删除
+ * - 底部固定输入条：回复目标提示、表情面板、发送按钮，支持键盘 Send 快捷发送
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun CommentSheet(
-    video: io.github.roc9579.biliflow.data.model.VideoItem,
+    video: VideoItem,
     repository: FeedRepository,
     ownMid: Long = 0L,
+    visible: Boolean,
     onDismiss: () -> Unit,
     onNotice: (String) -> Unit,
     onCountLoaded: (Int) -> Unit,
     onOpenLogin: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+
     var sort by remember(video.id) { mutableStateOf("2") }
+    var loadedSort by remember(video.id) { mutableStateOf("") }
     var page by remember(video.id) { mutableIntStateOf(1) }
     var comments by remember(video.id) { mutableStateOf(emptyList<CommentItem>()) }
     var totalCount by remember(video.id) { mutableStateOf<Int?>(null) }
     var hasMore by remember(video.id) { mutableStateOf(false) }
     var loading by remember(video.id) { mutableStateOf(true) }
+    var loadingMore by remember(video.id) { mutableStateOf(false) }
     var error by remember(video.id) { mutableStateOf<String?>(null) }
+    var moreError by remember(video.id) { mutableStateOf<String?>(null) }
+    var reloadKey by remember(video.id) { mutableIntStateOf(0) }
+
+    // 楼中楼：展开后的完整回复列表 / 是否还有下一页 / 当前页 / 正在加载的 rootId
     var expandedReplies by remember(video.id) { mutableStateOf(emptyMap<String, List<CommentItem>>()) }
+    var replyHasMore by remember(video.id) { mutableStateOf(emptyMap<String, Boolean>()) }
+    var replyPages by remember(video.id) { mutableStateOf(emptyMap<String, Int>()) }
+    var replyLoadingFor by remember(video.id) { mutableStateOf<String?>(null) }
+
     var replyTarget by remember(video.id) { mutableStateOf<CommentItem?>(null) }
+    var replyRootId by remember(video.id) { mutableStateOf<String?>(null) }
     var draft by remember(video.id) { mutableStateOf("") }
     var showEmoji by remember(video.id) { mutableStateOf(false) }
+    var sending by remember(video.id) { mutableStateOf(false) }
 
-    LaunchedEffect(video.id, sort) {
-        page = 1
-        loading = true
-        error = null
-        expandedReplies = emptyMap()
-        try {
-            val first = repository.comments(video, 1, sort)
-            comments = first.comments
-            totalCount = first.totalCount
-            hasMore = first.hasMore
-            onCountLoaded(first.totalCount ?: first.comments.size)
-        } catch (e: Exception) {
-            error = e.message ?: "评论加载失败"
-        } finally {
-            loading = false
-        }
-    }
+    val dragOffset = remember { Animatable(0f) }
+    val dragThresholdPx = with(LocalDensity.current) { 96.dp.toPx() }
 
-    fun loadMore() {
-        if (loading || !hasMore) return
-        val nextPage = page + 1
-        scope.launch {
-            loading = true
-            try {
-                val next = repository.comments(video, nextPage, sort)
-                comments = (comments + next.comments).distinctBy { it.id }
-                page = nextPage
-                hasMore = next.hasMore
-                totalCount = next.totalCount ?: totalCount
-            } catch (e: Exception) {
-                error = e.message ?: "加载更多评论失败"
-            } finally {
-                loading = false
-            }
-        }
+    fun dismissSheet() {
+        focusManager.clearFocus()
+        keyboard?.hide()
+        onDismiss()
     }
 
     fun requireLogin(): Boolean {
@@ -126,69 +176,219 @@ fun CommentSheet(
         return false
     }
 
+    fun copyComment(comment: CommentItem) {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        clipboard.setText(AnnotatedString(comment.content))
+        onNotice("已复制评论内容")
+    }
+
+    // 每次打开面板刷新第一页；切换排序时清空旧列表
+    LaunchedEffect(video.id, sort, visible, reloadKey) {
+        if (!visible) return@LaunchedEffect
+        if (loadedSort != sort) {
+            loadedSort = sort
+            comments = emptyList()
+            totalCount = null
+            page = 1
+            hasMore = false
+            expandedReplies = emptyMap()
+            replyHasMore = emptyMap()
+            replyPages = emptyMap()
+            moreError = null
+            error = null
+        }
+        loading = true
+        error = null
+        moreError = null
+        try {
+            val first = repository.comments(video, 1, sort)
+            comments = first.comments
+            totalCount = first.totalCount
+            hasMore = first.hasMore
+            page = 1
+            onCountLoaded(first.totalCount ?: first.comments.size)
+        } catch (e: Exception) {
+            val message = e.message ?: "评论加载失败"
+            if (comments.isEmpty()) error = message else moreError = message
+        } finally {
+            loading = false
+        }
+    }
+
+    LaunchedEffect(visible) {
+        if (!visible) {
+            showEmoji = false
+            replyTarget = null
+            replyRootId = null
+            dragOffset.snapTo(0f)
+            focusManager.clearFocus()
+            keyboard?.hide()
+        }
+    }
+
+    fun loadMore() {
+        if (loading || loadingMore || !hasMore) return
+        val nextPage = page + 1
+        scope.launch {
+            loadingMore = true
+            moreError = null
+            try {
+                val next = repository.comments(video, nextPage, sort)
+                comments = (comments + next.comments).distinctBy { it.id }
+                page = nextPage
+                hasMore = next.hasMore
+                totalCount = next.totalCount ?: totalCount
+            } catch (e: Exception) {
+                moreError = e.message ?: "加载更多评论失败"
+            } finally {
+                loadingMore = false
+            }
+        }
+    }
+
+    // 列表滑到接近底部自动加载下一页（抖音式无限下拉）
+    val shouldLoadMore by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            info.totalItemsCount > 0 && last >= info.totalItemsCount - 2
+        }
+    }
+    LaunchedEffect(shouldLoadMore, hasMore, loadingMore, visible) {
+        if (visible && shouldLoadMore && hasMore && !loadingMore) loadMore()
+    }
+
+    fun updateCommentEverywhere(id: String, transform: (CommentItem) -> CommentItem) {
+        comments = comments.map { c ->
+            if (c.id == id) transform(c)
+            else c.copy(replies = c.replies.map { r -> if (r.id == id) transform(r) else r })
+        }
+        expandedReplies = expandedReplies.mapValues { (_, list) ->
+            list.map { r -> if (r.id == id) transform(r) else r }
+        }
+    }
+
     fun toggleLike(comment: CommentItem) {
         if (!requireLogin()) return
         val nextLiked = !comment.liked
-        comments = comments.map {
-            if (it.id == comment.id) it.copy(
+        val prevComments = comments
+        val prevExpanded = expandedReplies
+        updateCommentEverywhere(comment.id) {
+            it.copy(
                 liked = nextLiked,
                 likeCount = (it.likeCount + if (nextLiked) 1 else -1).coerceAtLeast(0)
-            ) else it
+            )
         }
         scope.launch {
             try {
                 repository.commentAction(video, comment.id, if (nextLiked) 1 else 2)
             } catch (e: Exception) {
-                comments = comments.map {
-                    if (it.id == comment.id) it.copy(
-                        liked = comment.liked,
-                        likeCount = comment.likeCount
-                    ) else it
-                }
+                comments = prevComments
+                expandedReplies = prevExpanded
                 onNotice(e.message ?: "点赞失败")
             }
         }
     }
 
-    fun deleteComment(comment: CommentItem) {
+    fun deleteComment(target: CommentItem, rootId: String?) {
         if (!requireLogin()) return
-        val snapshot = comments
-        comments = comments.filter { it.id != comment.id }
+        val prevComments = comments
+        val prevExpanded = expandedReplies
+        val prevTotal = totalCount
+        if (rootId == null) {
+            comments = comments.filter { it.id != target.id }
+            val nextTotal = ((totalCount ?: comments.size + 1) - 1).coerceAtLeast(0)
+            totalCount = nextTotal
+            onCountLoaded(nextTotal)
+        } else {
+            comments = comments.map { c ->
+                when {
+                    c.id == target.id -> null
+                    c.replies.any { it.id == target.id } ->
+                        c.copy(
+                            replies = c.replies.filter { it.id != target.id },
+                            replyCount = (c.replyCount - 1).coerceAtLeast(0)
+                        )
+                    c.id == rootId -> c.copy(replyCount = (c.replyCount - 1).coerceAtLeast(0))
+                    else -> c
+                }
+            }.filterNotNull()
+            expandedReplies = expandedReplies.mapValues { (_, list) -> list.filter { it.id != target.id } }
+        }
         scope.launch {
             try {
-                repository.deleteComment(video, comment.id)
+                repository.deleteComment(video, target.id)
                 onNotice("评论已删除")
             } catch (e: Exception) {
-                comments = snapshot
+                comments = prevComments
+                expandedReplies = prevExpanded
+                totalCount = prevTotal
                 onNotice(e.message ?: "删除失败")
             }
         }
     }
 
-    fun expandReplies(comment: CommentItem) {
-        if (expandedReplies.containsKey(comment.id)) {
-            expandedReplies = expandedReplies - comment.id
-            return
-        }
+    fun loadReplies(root: CommentItem, pageToLoad: Int) {
+        if (replyLoadingFor != null) return
+        replyLoadingFor = root.id
         scope.launch {
             try {
-                val replies = repository.commentReplies(video, comment.id, 1)
-                expandedReplies = expandedReplies + (comment.id to replies.comments)
+                val res = repository.commentReplies(video, root.id, pageToLoad)
+                val prev = expandedReplies[root.id].orEmpty()
+                val merged = if (pageToLoad == 1) res.comments else (prev + res.comments).distinctBy { it.id }
+                expandedReplies = expandedReplies + (root.id to merged)
+                replyHasMore = replyHasMore + (root.id to res.hasMore)
+                replyPages = replyPages + (root.id to pageToLoad)
             } catch (e: Exception) {
+                if (pageToLoad == 1 && root.replies.isNotEmpty()) {
+                    expandedReplies = expandedReplies + (root.id to root.replies)
+                    replyHasMore = replyHasMore + (root.id to false)
+                }
                 onNotice(e.message ?: "回复加载失败")
+            } finally {
+                replyLoadingFor = null
             }
         }
     }
 
+    fun toggleReplies(root: CommentItem) {
+        if (expandedReplies.containsKey(root.id)) {
+            expandedReplies = expandedReplies - root.id
+            replyHasMore = replyHasMore - root.id
+            replyPages = replyPages - root.id
+        } else {
+            loadReplies(root, 1)
+        }
+    }
+
+    fun startReply(target: CommentItem, rootId: String) {
+        if (!requireLogin()) return
+        replyTarget = target
+        replyRootId = rootId
+        scope.launch {
+            delay(60)
+            focusRequester.requestFocus()
+        }
+    }
+
+    fun clearReply() {
+        replyTarget = null
+        replyRootId = null
+    }
+
     fun submitComment() {
         val text = draft.trim().take(200)
-        if (text.isEmpty()) return
-        val target = replyTarget
-        val rootId = target?.rootId?.ifEmpty { target.id }
-        val parentId = target?.id
+        if (text.isEmpty() || sending) return
         if (!requireLogin()) return
+        val target = replyTarget
+        val rootId = replyRootId
+        val parentId = target?.id
+        sending = true
         draft = ""
-        replyTarget = null
+        showEmoji = false
+        clearReply()
+        focusManager.clearFocus()
+        keyboard?.hide()
         scope.launch {
             try {
                 val added = repository.addComment(video, text, rootId, parentId)
@@ -198,323 +398,862 @@ fun CommentSheet(
                     rootId = rootId.orEmpty()
                 )
                 if (rootId != null) {
-                    expandedReplies = expandedReplies + (
-                        rootId to (expandedReplies[rootId].orEmpty() + inserted)
-                    )
+                    val rootComment = comments.firstOrNull { it.id == rootId }
+                    val current = expandedReplies[rootId] ?: rootComment?.replies.orEmpty()
+                    expandedReplies = expandedReplies + (rootId to (current + inserted))
+                    replyHasMore = replyHasMore + (rootId to false)
+                    comments = comments.map {
+                        if (it.id == rootId) it.copy(replyCount = it.replyCount + 1) else it
+                    }
                 } else {
                     comments = listOf(inserted) + comments
-                    totalCount = (totalCount ?: 0) + 1
-                    onCountLoaded(totalCount ?: comments.size)
+                    val nextTotal = (totalCount ?: comments.size - 1) + 1
+                    totalCount = nextTotal
+                    onCountLoaded(nextTotal)
+                    listState.animateScrollToItem(0)
                 }
             } catch (e: Exception) {
                 draft = text
+                replyTarget = target
+                replyRootId = rootId
                 onNotice(e.message ?: "评论发表失败")
+            } finally {
+                sending = false
             }
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = BiliFlowTokens.Surface
-    ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "评论（${totalCount ?: comments.size}）",
-                    style = MaterialThemeTypographyTitle(),
-                    color = BiliFlowTokens.TextPrimary
-                )
-                Spacer(Modifier.weight(1f))
-                listOf("2" to "最热", "0" to "最新").forEach { (key, label) ->
-                    val selected = sort == key
-                    Text(
-                        label,
-                        color = if (selected) BiliFlowTokens.BiliPink else BiliFlowTokens.TextMuted,
-                        fontSize = 12.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                        modifier = Modifier
-                            .padding(start = 12.dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) { if (sort != key) sort = key }
-                    )
-                }
-            }
-            Text(
-                text = video.title,
-                color = BiliFlowTokens.TextMuted,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp)
-            )
-            HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Color.White.copy(alpha = 0.08f))
+    val headerCount = totalCount ?: comments.size
 
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 440.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+    Box(modifier = Modifier.fillMaxSize().zIndex(2.5f)) {
+        // 遮罩
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(220))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.46f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { dismissSheet() }
+            )
+        }
+
+        // 面板
+        AnimatedVisibility(
+            visible = visible,
+            enter = IosMotion.sheetEnter(),
+            exit = IosMotion.sheetExit(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(0.86f)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { translationY = dragOffset.value }
             ) {
-                items(comments, key = { it.id }) { comment ->
-                    Column {
-                        CommentRow(
-                            comment = comment,
-                            isOwn = ownMid > 0L && comment.mid == ownMid || comment.author == "我",
-                            onLike = { toggleLike(comment) },
-                            onReply = {
-                                if (requireLogin()) {
-                                    replyTarget = comment
-                                    draft = "@${comment.author} $draft".take(200)
-                                }
-                            },
-                            onDelete = { deleteComment(comment) },
-                            onExpandReplies = { expandReplies(comment) },
-                            replyCount = expandedReplies[comment.id]?.size ?: comment.replies.size
-                        )
-                        val replies = expandedReplies[comment.id]
-                        if (replies != null) {
-                            Column(modifier = Modifier.padding(start = 28.dp, top = 6.dp)) {
-                                replies.forEach { reply ->
-                                    CommentRow(
-                                        comment = reply,
-                                        isOwn = ownMid > 0L && reply.mid == ownMid || reply.author == "我",
-                                        onLike = {},
-                                        onReply = {
-                                            if (requireLogin()) {
-                                                replyTarget = comment
-                                                draft = "@${reply.author} $draft".take(200)
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                        .background(CommentBackground)
+                ) {
+                    // 下拉手柄（可拖动关闭）
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(26.dp)
+                            .pointerInput(Unit) {
+                                detectVerticalDragGestures(
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        scope.launch {
+                                            dragOffset.snapTo((dragOffset.value + dragAmount).coerceAtLeast(0f))
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        if (dragOffset.value > dragThresholdPx) {
+                                            scope.launch {
+                                                dragOffset.snapTo(0f)
+                                                dismissSheet()
                                             }
-                                        },
-                                        onDelete = { deleteComment(reply) },
-                                        onExpandReplies = {},
-                                        replyCount = 0,
-                                        compact = true
-                                    )
-                                }
-                                if (replies.isEmpty()) {
-                                    Text("暂无回复", color = BiliFlowTokens.TextMuted, fontSize = 10.sp)
-                                }
+                                        } else {
+                                            scope.launch {
+                                                dragOffset.animateTo(
+                                                    0f,
+                                                    spring(dampingRatio = 0.8f, stiffness = 480f)
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        scope.launch {
+                                            dragOffset.animateTo(
+                                                0f,
+                                                spring(dampingRatio = 0.8f, stiffness = 480f)
+                                            )
+                                        }
+                                    }
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 36.dp, height = 4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color.White.copy(alpha = 0.24f))
+                        )
+                    }
+
+                    // 顶部栏：排序胶囊 / 居中标题 / 关闭
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .padding(horizontal = 12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.07f))
+                                .padding(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf("2" to "最热", "0" to "最新").forEach { (key, label) ->
+                                val selected = sort == key
+                                Text(
+                                    text = label,
+                                    color = if (selected) CommentText else CommentMuted,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
+                                            if (sort != key) {
+                                                sort = key
+                                                scope.launch { listState.scrollToItem(0) }
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
                             }
-                        } else if (comment.replies.isNotEmpty()) {
-                            Text(
-                                text = "查看 ${comment.replies.size} 条回复",
-                                color = BiliFlowTokens.BiliPink,
-                                fontSize = 11.sp,
-                                modifier = Modifier
-                                    .padding(start = 28.dp, top = 4.dp)
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null
-                                    ) { expandReplies(comment) }
+                        }
+
+                        Text(
+                            text = if (headerCount > 0) "${headerCount}条评论" else "评论",
+                            color = CommentText,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { dismissSheet() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "关闭评论",
+                                tint = CommentMuted,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
-                }
-                item {
+
+                    // 评论列表 / 加载 / 错误 / 空态
                     when {
-                        loading -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = BiliFlowTokens.BiliPink, modifier = Modifier.size(20.dp))
+                        loading && comments.isEmpty() -> Box(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(
+                                    color = BiliFlowTokens.BiliPink,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Text("评论加载中…", color = CommentMuted, fontSize = 12.sp)
+                            }
                         }
-                        error != null -> Text(
-                            error ?: "",
-                            color = BiliFlowTokens.BiliPink,
-                            fontSize = 12.sp,
-                            modifier = Modifier.clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) { error = null; loadMore() }
-                        )
-                        hasMore -> Text(
-                            "点击加载更多评论",
-                            color = BiliFlowTokens.TextMuted,
-                            fontSize = 11.sp,
+
+                        error != null && comments.isEmpty() -> Column(
+                            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = error ?: "评论加载失败",
+                                color = CommentMuted,
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Color.White.copy(alpha = 0.09f))
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {
+                                        error = null
+                                        reloadKey++
+                                    }
+                                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                            ) {
+                                Text("重新加载", color = CommentText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+
+                        comments.isEmpty() -> Column(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text("还没有评论", color = CommentText, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(6.dp))
+                            Text("来发第一条评论吧", color = CommentMuted, fontSize = 12.sp)
+                        }
+
+                        else -> LazyColumn(
+                            state = listState,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentPadding = PaddingValues(top = 2.dp, bottom = 12.dp)
+                        ) {
+                            items(comments, key = { it.id }) { comment ->
+                                val isOwn = (ownMid > 0L && comment.mid == ownMid) || comment.author == "我"
+                                val isUp = video.authorMid > 0L && comment.mid == video.authorMid
+                                val expanded = expandedReplies[comment.id]
+                                val preview = comment.replies
+                                val totalReplies = maxOf(comment.replyCount, preview.size, expanded?.size ?: 0)
+                                Column {
+                                    CommentRow(
+                                        comment = comment,
+                                        isOwn = isOwn,
+                                        isUp = isUp,
+                                        onClick = {
+                                            if (totalReplies > 0) toggleReplies(comment)
+                                        },
+                                        onLike = { toggleLike(comment) },
+                                        onReply = { startReply(comment, comment.id) },
+                                        onDelete = { deleteComment(comment, null) },
+                                        onLongPress = { copyComment(comment) }
+                                    )
+
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 62.dp, end = 16.dp)
+                                            .animateContentSize(tween(260))
+                                    ) {
+                                        if (expanded == null) {
+                                            preview.take(2).forEach { reply ->
+                                                ReplyRow(
+                                                    reply = reply,
+                                                    isOwn = (ownMid > 0L && reply.mid == ownMid) || reply.author == "我",
+                                                    isUp = video.authorMid > 0L && reply.mid == video.authorMid,
+                                                    onLike = { toggleLike(reply) },
+                                                    onReply = { startReply(reply, comment.id) },
+                                                    onDelete = { deleteComment(reply, comment.id) },
+                                                    onLongPress = { copyComment(reply) }
+                                                )
+                                            }
+                                            if (totalReplies > 0) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .clickable(
+                                                            interactionSource = remember { MutableInteractionSource() },
+                                                            indication = null
+                                                        ) { toggleReplies(comment) }
+                                                        .padding(vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = if (replyLoadingFor == comment.id) "加载回复中…"
+                                                        else "展开 $totalReplies 条回复",
+                                                        color = CommentMuted,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Medium
+                                                    )
+                                                    Spacer(Modifier.width(2.dp))
+                                                    Icon(
+                                                        imageVector = Icons.Filled.KeyboardArrowDown,
+                                                        contentDescription = null,
+                                                        tint = CommentMuted,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            expanded.forEach { reply ->
+                                                ReplyRow(
+                                                    reply = reply,
+                                                    isOwn = (ownMid > 0L && reply.mid == ownMid) || reply.author == "我",
+                                                    isUp = video.authorMid > 0L && reply.mid == video.authorMid,
+                                                    onLike = { toggleLike(reply) },
+                                                    onReply = { startReply(reply, comment.id) },
+                                                    onDelete = { deleteComment(reply, comment.id) },
+                                                    onLongPress = { copyComment(reply) }
+                                                )
+                                            }
+                                            if (expanded.isEmpty()) {
+                                                Text(
+                                                    "暂无回复",
+                                                    color = CommentMuted,
+                                                    fontSize = 12.sp,
+                                                    modifier = Modifier.padding(vertical = 6.dp)
+                                                )
+                                            }
+                                            if (replyHasMore[comment.id] == true) {
+                                                Text(
+                                                    text = if (replyLoadingFor == comment.id) "加载中…" else "展开更多回复",
+                                                    color = CommentMuted,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    modifier = Modifier
+                                                        .clickable(
+                                                            interactionSource = remember { MutableInteractionSource() },
+                                                            indication = null
+                                                        ) {
+                                                            loadReplies(comment, (replyPages[comment.id] ?: 1) + 1)
+                                                        }
+                                                        .padding(vertical = 8.dp)
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .clickable(
+                                                        interactionSource = remember { MutableInteractionSource() },
+                                                        indication = null
+                                                    ) {
+                                                        expandedReplies = expandedReplies - comment.id
+                                                        replyHasMore = replyHasMore - comment.id
+                                                        replyPages = replyPages - comment.id
+                                                    }
+                                                    .padding(vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    "收起",
+                                                    color = CommentMuted,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                                Spacer(Modifier.width(2.dp))
+                                                Icon(
+                                                    imageVector = Icons.Filled.KeyboardArrowUp,
+                                                    contentDescription = null,
+                                                    tint = CommentMuted,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    when {
+                                        loadingMore -> CircularProgressIndicator(
+                                            color = BiliFlowTokens.BiliPink,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        moreError != null -> Text(
+                                            "加载失败，点击重试",
+                                            color = CommentMuted,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null
+                                            ) {
+                                                moreError = null
+                                                loadMore()
+                                            }
+                                        )
+                                        hasMore -> Text("上拉加载更多", color = CommentMuted, fontSize = 11.sp)
+                                        else -> Text(
+                                            "— 没有更多评论了 —",
+                                            color = CommentMuted.copy(alpha = 0.7f),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(CommentDivider))
+
+                    // 底部输入区
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(CommentBackground)
+                            .navigationBarsPadding()
+                            .imePadding()
+                    ) {
+                        AnimatedVisibility(
+                            visible = replyTarget != null,
+                            enter = expandVertically(tween(180)) + fadeIn(tween(180)),
+                            exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 10.dp, top = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "回复 @${replyTarget?.author.orEmpty()}",
+                                    color = CommentMuted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) { clearReply() },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "取消回复",
+                                        tint = CommentMuted,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = showEmoji,
+                            enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                            exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Emojis.forEach { emoji ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null
+                                            ) { draft = (draft + emoji).take(200) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(emoji, fontSize = 19.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) { loadMore() }
-                                .padding(vertical = 12.dp)
-                        )
-                        else -> Text(
-                            if (comments.isEmpty()) "还没有评论，来发第一条吧" else "已加载全部评论",
-                            color = BiliFlowTokens.TextMuted,
-                            fontSize = 11.sp,
-                            modifier = Modifier.padding(vertical = 12.dp)
-                        )
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            BasicTextField(
+                                value = draft,
+                                onValueChange = { draft = it.take(200) },
+                                modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                                textStyle = TextStyle(color = CommentText, fontSize = 14.sp, lineHeight = 20.sp),
+                                cursorBrush = SolidColor(BiliFlowTokens.BiliPink),
+                                maxLines = 3,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = { submitComment() }),
+                                decorationBox = { innerTextField ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 42.dp)
+                                            .clip(RoundedCornerShape(21.dp))
+                                            .background(Color.White.copy(alpha = 0.09f))
+                                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            if (draft.isEmpty()) {
+                                                Text(
+                                                    text = if (replyTarget != null) "回复 @${replyTarget?.author.orEmpty()}…"
+                                                    else "留下你的精彩评论吧",
+                                                    color = CommentMuted,
+                                                    fontSize = 14.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            innerTextField()
+                                        }
+                                    }
+                                }
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { showEmoji = !showEmoji },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("😊", fontSize = 20.sp)
+                            }
+                            AnimatedVisibility(
+                                visible = draft.isNotBlank(),
+                                enter = fadeIn(tween(140)),
+                                exit = fadeOut(tween(120))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(start = 4.dp)
+                                        .height(38.dp)
+                                        .clip(RoundedCornerShape(19.dp))
+                                        .background(
+                                            if (!sending) BiliFlowTokens.BiliPink
+                                            else BiliFlowTokens.BiliPink.copy(alpha = 0.55f)
+                                        )
+                                        .clickable(
+                                            enabled = !sending,
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) { submitComment() }
+                                        .padding(horizontal = 15.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (sending) "发送中" else "发送",
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
-
-            if (replyTarget != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "回复 @${replyTarget!!.author}",
-                        color = BiliFlowTokens.BiliPink,
-                        fontSize = 11.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        "取消",
-                        color = BiliFlowTokens.TextMuted,
-                        fontSize = 11.sp,
-                        modifier = Modifier.clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { replyTarget = null }
-                    )
-                }
-            }
-            if (showEmoji) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(bottom = 6.dp)
-                ) {
-                    Emojis.forEach { emoji ->
-                        Text(
-                            emoji,
-                            fontSize = 18.sp,
-                            modifier = Modifier
-                                .padding(end = 10.dp)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) { draft = (draft + emoji).take(200) }
-                        )
-                    }
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it.take(200) },
-                    modifier = Modifier.weight(1f),
-                    placeholder = {
-                        Text(if (repository.isLoggedIn) "说点什么…" else "写评论（登录后可发表）")
-                    },
-                    maxLines = 3
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    "😊",
-                    fontSize = 20.sp,
-                    modifier = Modifier
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { showEmoji = !showEmoji }
-                        .padding(4.dp)
-                )
-                Spacer(Modifier.width(4.dp))
-                Button(onClick = { submitComment() }, enabled = draft.isNotBlank()) { Text("发送") }
-            }
-            Text(
-                "${draft.length}/200",
-                color = BiliFlowTokens.TextMuted,
-                fontSize = 10.sp,
-                modifier = Modifier.align(Alignment.End).padding(top = 2.dp)
-            )
-            Spacer(Modifier.height(16.dp))
         }
     }
 }
 
-@Composable
-private fun MaterialThemeTypographyTitle() = androidx.compose.material3.MaterialTheme.typography.titleMedium.copy(
-    fontWeight = FontWeight.Bold,
-    fontSize = 16.sp
-)
-
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CommentRow(
     comment: CommentItem,
     isOwn: Boolean,
+    isUp: Boolean,
+    onClick: () -> Unit,
     onLike: () -> Unit,
     onReply: () -> Unit,
     onDelete: () -> Unit,
-    onExpandReplies: () -> Unit,
-    replyCount: Int,
-    compact: Boolean = false
+    onLongPress: () -> Unit
 ) {
-    Row(modifier = Modifier.fillMaxWidth()) {
-        Box(
-            modifier = Modifier
-                .size(if (compact) 26.dp else 32.dp)
-                .clip(CircleShape)
-                .background(BiliFlowTokens.BiliPinkSoft),
-            contentAlignment = Alignment.Center
-        ) {
-            if (comment.authorAvatar.isNotBlank()) {
-                AsyncImage(model = comment.authorAvatar, contentDescription = null, modifier = Modifier.fillMaxSize())
-            } else {
-                Text(comment.author.take(1), color = BiliFlowTokens.BiliPink, fontSize = 12.sp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongPress
+            )
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        CommentAvatar(name = comment.author, url = comment.authorAvatar, size = 36.dp)
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = comment.author,
+                    color = CommentMuted,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (isUp) {
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(BiliFlowTokens.BiliPink.copy(alpha = 0.18f))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            "UP",
+                            color = BiliFlowTokens.BiliPink,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = comment.content,
+                color = CommentText,
+                fontSize = 15.sp,
+                lineHeight = 21.sp
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (comment.timeText.isNotBlank()) {
+                    Text(comment.timeText, color = CommentMuted.copy(alpha = 0.86f), fontSize = 11.sp)
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(
+                    text = "回复",
+                    color = CommentMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onReply() }
+                        .padding(vertical = 6.dp, horizontal = 4.dp)
+                )
+                if (isOwn) {
+                    Text(
+                        text = "删除",
+                        color = CommentMuted,
+                        fontSize = 11.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onDelete() }
+                            .padding(vertical = 6.dp, horizontal = 4.dp)
+                    )
+                }
             }
         }
+        Spacer(Modifier.width(8.dp))
+        LikeButton(liked = comment.liked, count = comment.likeCount, onClick = onLike)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ReplyRow(
+    reply: CommentItem,
+    isOwn: Boolean,
+    isUp: Boolean,
+    onLike: () -> Unit,
+    onReply: () -> Unit,
+    onDelete: () -> Unit,
+    onLongPress: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+                onLongClick = onLongPress
+            )
+            .padding(vertical = 6.dp)
+    ) {
+        CommentAvatar(name = reply.author, url = reply.authorAvatar, size = 22.dp)
         Spacer(Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    comment.author,
-                    color = BiliFlowTokens.TextMuted,
+                    text = reply.author,
+                    color = CommentMuted,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
-                if (comment.timeText.isNotBlank()) {
-                    Text(" · ${comment.timeText}", color = BiliFlowTokens.TextMuted, fontSize = 10.sp)
+                if (isUp) {
+                    Spacer(Modifier.width(5.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(BiliFlowTokens.BiliPink.copy(alpha = 0.18f))
+                            .padding(horizontal = 3.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            "UP",
+                            color = BiliFlowTokens.BiliPink,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
-            Text(comment.content, color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-                Text(
-                    if (comment.liked) "♥ ${comment.likeCount}" else "♡ ${comment.likeCount}",
-                    color = if (comment.liked) BiliFlowTokens.BiliPink else BiliFlowTokens.TextMuted,
-                    fontSize = 11.sp,
-                    modifier = Modifier.clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onLike() }
-                )
-                Spacer(Modifier.width(14.dp))
-                Text(
-                    "回复",
-                    color = BiliFlowTokens.TextMuted,
-                    fontSize = 11.sp,
-                    modifier = Modifier.clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onReply() }
-                )
-                if (replyCount > 0 && !compact) {
-                    Spacer(Modifier.width(14.dp))
-                    Text(
-                        "$replyCount 条回复",
-                        color = BiliFlowTokens.TextMuted,
-                        fontSize = 11.sp,
-                        modifier = Modifier.clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { onExpandReplies() }
-                    )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = reply.content,
+                color = CommentText.copy(alpha = 0.94f),
+                fontSize = 13.5.sp,
+                lineHeight = 19.sp
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (reply.timeText.isNotBlank()) {
+                    Text(reply.timeText, color = CommentMuted.copy(alpha = 0.82f), fontSize = 10.5.sp)
+                    Spacer(Modifier.width(5.dp))
                 }
-                if (isOwn) {
-                    Spacer(Modifier.width(14.dp))
-                    Text(
-                        "删除",
-                        color = BiliFlowTokens.TextMuted,
-                        fontSize = 11.sp,
-                        modifier = Modifier.clickable(
+                Text(
+                    text = "回复",
+                    color = CommentMuted,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
-                        ) { onDelete() }
+                        ) { onReply() }
+                        .padding(vertical = 5.dp, horizontal = 3.dp)
+                )
+                if (isOwn) {
+                    Text(
+                        text = "删除",
+                        color = CommentMuted,
+                        fontSize = 10.5.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onDelete() }
+                            .padding(vertical = 5.dp, horizontal = 3.dp)
                     )
                 }
             }
         }
+        Spacer(Modifier.width(6.dp))
+        LikeButton(liked = reply.liked, count = reply.likeCount, onClick = onLike, compact = true)
     }
+}
+
+@Composable
+private fun LikeButton(
+    liked: Boolean,
+    count: Int,
+    onClick: () -> Unit,
+    compact: Boolean = false
+) {
+    val scale = remember { Animatable(1f) }
+    LaunchedEffect(liked) {
+        if (liked) {
+            scale.snapTo(0.86f)
+            scale.animateTo(1.32f, tween(110))
+            scale.animateTo(1f, spring(dampingRatio = 0.46f, stiffness = 520f))
+        } else {
+            scale.animateTo(1f, tween(120))
+        }
+    }
+    val hitSize = if (compact) 34.dp else 40.dp
+    val iconSize = if (compact) 19.dp else 24.dp
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            modifier = Modifier
+                .size(hitSize)
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onClick() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                contentDescription = if (liked) "取消点赞" else "点赞",
+                tint = if (liked) BiliFlowTokens.BiliPink else CommentMuted,
+                modifier = Modifier
+                    .size(iconSize)
+                    .graphicsLayer {
+                        scaleX = scale.value
+                        scaleY = scale.value
+                    }
+            )
+        }
+        Text(
+            text = if (count > 0) formatCommentCount(count) else "赞",
+            color = if (liked) BiliFlowTokens.BiliPink else CommentMuted,
+            fontSize = if (compact) 10.sp else 11.sp
+        )
+    }
+}
+
+@Composable
+private fun CommentAvatar(name: String, url: String, size: Dp) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.10f)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (url.isNotBlank()) {
+            AsyncImage(
+                model = url,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text(
+                text = name.take(1).ifEmpty { "评" },
+                color = CommentMuted,
+                fontSize = (size.value * 0.42f).sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+private fun formatCommentCount(count: Int): String = when {
+    count >= 10000 -> "%.1f万".format(count / 10000.0)
+    else -> count.toString()
 }
