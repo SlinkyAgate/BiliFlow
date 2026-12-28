@@ -8,5 +8,6 @@ package io.github.roc9579.biliflow.data.model
  */
 data class CommentPage(
     val comments: List<CommentItem>,
-    val totalCount: Int? = null
+    val totalCount: Int? = null,
+    val hasMore: Boolean = false
 )

@@ -27,6 +27,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Comment
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Menu
@@ -73,9 +74,13 @@ import androidx.media3.common.MediaItem
 import coil3.compose.AsyncImage
 import io.github.roc9579.biliflow.data.FeedRepository
 import io.github.roc9579.biliflow.data.FeedSource
+import io.github.roc9579.biliflow.data.SettingsStore
 import io.github.roc9579.biliflow.data.SampleFeedRepository
-import io.github.roc9579.biliflow.data.model.CommentItem
-import io.github.roc9579.biliflow.data.model.CommentPage
+import io.github.roc9579.biliflow.data.remote.AccountProfile
+import io.github.roc9579.biliflow.data.remote.AccountSession
+import io.github.roc9579.biliflow.data.remote.BiliApiException
+import io.github.roc9579.biliflow.data.remote.CredentialStore
+import io.github.roc9579.biliflow.data.model.CustomFeedSpec
 import io.github.roc9579.biliflow.data.model.DanmakuItem
 import io.github.roc9579.biliflow.data.model.QualityOption
 import io.github.roc9579.biliflow.data.model.VideoItem
@@ -88,6 +93,9 @@ import io.github.roc9579.biliflow.ui.components.LiquidGlassSurface
 import io.github.roc9579.biliflow.ui.components.rememberGlassRefractionEffect
 import io.github.roc9579.biliflow.ui.components.VideoProgressBar
 import io.github.roc9579.biliflow.ui.account.AccountSheet
+import io.github.roc9579.biliflow.ui.account.AuthorSheet
+import io.github.roc9579.biliflow.ui.drawer.DrawerSheet
+import io.github.roc9579.biliflow.ui.search.SearchScreen
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -101,6 +109,9 @@ import org.koin.compose.koinInject
 fun FeedScreen(
     repository: FeedRepository = koinInject(),
     controller: PlayerController = koinInject(),
+    settings: SettingsStore = koinInject(),
+    accountSession: AccountSession = koinInject(),
+    credentials: CredentialStore = koinInject(),
     pipMode: Boolean = false
 ) {
     val context = LocalContext.current
@@ -122,13 +133,33 @@ fun FeedScreen(
     // 登录态变化后重建当前流（关注流、点赞状态都依赖凭据）
     var accountVersion by remember { mutableStateOf(0) }
     var showAccountSheet by remember { mutableStateOf(false) }
+    var showDrawer by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
+    var showQuickActions by remember { mutableStateOf(false) }
+    var showAuthorSheet by remember { mutableStateOf<AuthorTarget?>(null) }
+    /** 从搜索结果 / 作者页进入刷流时，加载完成后定位到被点击的那条视频。 */
+    var pendingScrollVideoId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(feedItems, pendingScrollVideoId) {
+        val target = pendingScrollVideoId ?: return@LaunchedEffect
+        val index = feedItems.indexOfFirst { it.id == target }
+        if (index >= 0) {
+            pagerState.scrollToPage(index)
+            pendingScrollVideoId = null
+        }
+    }
+    /** 临时刷流来源：搜索结果 / UP 主投稿 / 历史 / 稍后再看 / 收藏夹；null 表示三源正式流。 */
+    var customFeed by remember { mutableStateOf<CustomFeedSpec?>(null) }
+    val profile by produceState<AccountProfile?>(initialValue = null, showDrawer, accountVersion) {
+        if (showDrawer) value = try { accountSession.profile() } catch (e: Exception) { null }
+    }
     val scope = rememberCoroutineScope()
 
     suspend fun loadPage(page: Int, reset: Boolean) {
         if (isLoading) return
         isLoading = true
         try {
-            val list = activeRepository.feed(source, page)
+            val list = customFeed?.let { activeRepository.feedCustom(it, page) }
+                ?: activeRepository.feed(source, page)
             if (reset) {
                 feedItems = list
                 pagerState.scrollToPage(0)
@@ -139,7 +170,13 @@ fun FeedScreen(
             if (reset) notice = null
         } catch (e: Exception) {
             val message = e.message ?: "内容加载失败"
-            if (reset && feedItems.isEmpty()) {
+            if (e is BiliApiException && e.code == -101) {
+                // 需要登录的来源（关注流 / 个人内容）不降级到离线示例，直接引导登录
+                notice = message
+                showAccountSheet = true
+                if (customFeed == null) source = FeedSource.RECOMMEND
+                else customFeed = null
+            } else if (reset && feedItems.isEmpty()) {
                 activeRepository = fallbackRepository
                 feedItems = fallbackRepository.feed(source, 1)
                 notice = "接口不可用，已切换到离线示例：$message"
@@ -151,7 +188,10 @@ fun FeedScreen(
         }
     }
 
-    LaunchedEffect(source, accountVersion) { loadPage(1, reset = true) }
+    LaunchedEffect(source, accountVersion, customFeed) {
+        activeRepository = repository
+        loadPage(1, reset = true)
+    }
     // 接近当前流末尾时按官方顺序续拉下一页，不做排序 / 加权 / 自研推荐
     LaunchedEffect(currentPage, feedItems.size) {
         if (feedItems.isNotEmpty() && currentPage >= feedItems.size - 3 && !isLoading) {
@@ -170,7 +210,6 @@ fun FeedScreen(
     var showComments by remember { mutableStateOf(false) }
     // 长按下滑锁定的实时进度 0..1，驱动右下角速度按钮的圆环动画
     var lockProgress by remember { mutableFloatStateOf(0f) }
-    var localComments by remember { mutableStateOf(emptyMap<String, List<CommentItem>>()) }
     var glassRects by remember { mutableStateOf(List(6) { Rect.Zero }) }
     // 清晰度档位：0 表示自动，档位列表只来自 playurl 的 support_formats
     var qualityQn by remember { mutableStateOf(0) }
@@ -180,9 +219,38 @@ fun FeedScreen(
     // 画质面板锚点：记录根容器与画质入口的实际位置，面板才能贴着入口正上方弹出
     var rootRect by remember { mutableStateOf(Rect.Zero) }
     var qualityAnchor by remember { mutableStateOf(Rect.Zero) }
-    // 弹幕：只读公开列表 + 本地开关，默认开启（B 站特色）
-    var danmakuEnabled by remember { mutableStateOf(true) }
+    // 弹幕：只读公开列表 + 本地开关（偏好持久化）
+    var danmakuEnabled by remember { mutableStateOf(settings.danmakuEnabled) }
     var danmakuItems by remember { mutableStateOf(emptyList<DanmakuItem>()) }
+    // 自动连播：当前视频结束后自动切到下一条，可在设置页关闭
+    var autoPlayNext by remember { mutableStateOf(settings.autoPlayNext) }
+
+    LaunchedEffect(autoPlayNext) { controller.autoPlayNext = autoPlayNext }
+
+    // 登录过期检测：已登录时先延迟 3s 校验一次，之后每分钟校验 nav；
+    // 网络异常不误判过期，只有明确 isLogin=false 才清除失效凭据并引导重新登录。
+    LaunchedEffect(accountVersion, activeRepository.isLoggedIn) {
+        if (!activeRepository.isLoggedIn) return@LaunchedEffect
+        var first = true
+        while (true) {
+            kotlinx.coroutines.delay(if (first) 3_000L else 60_000L)
+            first = false
+            val valid = try { activeRepository.checkLogin() } catch (_: Exception) { true }
+            if (!valid) {
+                notice = "登录已过期，请重新登录"
+                accountSession.logout()
+                accountVersion++
+                showAccountSheet = true
+                break
+            }
+        }
+    }
+    LaunchedEffect(playbackState, autoPlayNext, currentPage, feedItems.size, pipMode) {
+        if (playbackState is PlaybackState.Ended && autoPlayNext && !pipMode) {
+            if (currentPage + 1 >= feedItems.size && !isLoading) loadPage(loadedPage + 1, reset = false)
+            if (currentPage + 1 < feedItems.size) pagerState.animateScrollToPage(currentPage + 1)
+        }
+    }
 
     fun updateGlassRect(index: Int, rect: Rect) {
         if (glassRects[index] != rect) {
@@ -222,7 +290,7 @@ fun FeedScreen(
             return@LaunchedEffect
         }
         try {
-            val streams = activeRepository.resolvePlayback(video, 0)
+            val streams = activeRepository.resolvePlayback(video, settings.defaultQuality)
             if (streams != null) {
                 qualityOptions = streams.qualities
                 currentQn = streams.currentQn
@@ -379,8 +447,8 @@ fun FeedScreen(
             },
             currentZoom = { zoom },
             lockThresholdPx = with(density) { (h * 0.055f).toPx() },
-            // 中间 1/3 长按：预留给抖音式功能面板，本期不弹面板、也不触发倍速
-            onLongPressCenter = { }
+            // 中间 1/3 长按弹出抖音式功能面板（复制 BV / 链接 / 分享等），不触发倍速
+            onLongPressCenter = { showQuickActions = true }
         )
 
         // 1. 分页层直接承载每页画面与每页 UI，由 VerticalPager 原生整页滑动驱动抖音式换页；
@@ -470,7 +538,8 @@ fun FeedScreen(
                                 items = danmakuItems,
                                 positionMs = { controller.player.currentPosition },
                                 enabled = danmakuEnabled,
-                                lanes = 4,
+                                lanes = settings.danmakuLines,
+                                opacity = settings.danmakuOpacity,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -598,11 +667,17 @@ fun FeedScreen(
                     ) {
                         // 头像（计数位留空，保持组高一致）
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            LiquidGlassSurface(
-                                shape = CircleShape,
-                                // 空点击消费事件，避免穿透到手势层误触发暂停
-                                onClick = { },
-                                onBounds = { if (isCurrentPage) updateGlassRect(1, it) },
+                                LiquidGlassSurface(
+                                    shape = CircleShape,
+                                    // 打开作者半屏页，同时消费点击避免穿透到手势层误触发暂停
+                                    onClick = {
+                                        showAuthorSheet = AuthorTarget(
+                                            mid = currentVideo?.authorMid ?: 0L,
+                                            name = currentVideo?.author.orEmpty(),
+                                            avatar = currentVideo?.authorAvatar.orEmpty()
+                                        )
+                                    },
+                                    onBounds = { if (isCurrentPage) updateGlassRect(1, it) },
                                 modifier = Modifier.size(controlSize)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
@@ -686,7 +761,7 @@ fun FeedScreen(
                             Box(modifier = Modifier.height(countSlotHeight), contentAlignment = Alignment.Center) {
                                 Text(
                                     text = formatCount(
-                                        currentVideo.commentCount + (localComments[currentVideo.id]?.size ?: 0)
+                                        currentVideo.commentCount
                                     ),
                                     style = countStyle
                                 )
@@ -786,8 +861,11 @@ fun FeedScreen(
                         ) {
                             LiquidGlassSurface(
                                 shape = RoundedCornerShape(BiliFlowTokens.Capsule),
-                                onClick = { danmakuEnabled = !danmakuEnabled },
-                                highlighted = danmakuEnabled
+                        onClick = {
+                            danmakuEnabled = !danmakuEnabled
+                            settings.danmakuEnabled = danmakuEnabled
+                        },
+                        highlighted = danmakuEnabled
                             ) {
                                 Text(
                                     text = if (danmakuEnabled) "弹幕 开" else "弹幕 关",
@@ -877,6 +955,16 @@ fun FeedScreen(
             }
         }
 
+        // 空列表（如账号历史 / 稍后再看为空）时给出明确提示，避免整屏纯黑无反馈
+        if (feedItems.isEmpty() && !isLoading) {
+            Text(
+                text = if (customFeed != null) "${customFeed!!.label}：暂无内容" else "暂时没有可刷的内容",
+                color = BiliFlowTokens.TextMuted,
+                fontSize = 13.sp,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+
         // 4. 顶部 Bar（左菜单 / 中来源切换 / 右搜索）：三个元素等高、垂直居中，
         //    图标 / 玻璃 / 文字共用统一基准，落在同一水平基线上
         val optionPaddingH = controlGap * 2f
@@ -891,18 +979,31 @@ fun FeedScreen(
         ) {
             LiquidGlassSurface(
                 shape = CircleShape,
-                onClick = { showAccountSheet = true },
+                onClick = { if (customFeed != null) customFeed = null else showDrawer = true },
                 modifier = Modifier.size(controlSize)
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Menu,
-                    contentDescription = "菜单",
+                    imageVector = if (customFeed != null) Icons.AutoMirrored.Filled.ArrowBack else Icons.Filled.Menu,
+                    contentDescription = if (customFeed != null) "返回" else "菜单",
                     tint = BiliFlowTokens.TextPrimary,
                     modifier = Modifier.size(iconSize)
                 )
             }
-            // 中间不再有整块玻璃容器，只保留三个选项；仅选中项带独立玻璃
-            Row(
+            if (customFeed != null) {
+                Box(
+                    modifier = Modifier.weight(1f).height(optionHeight),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = customFeed!!.label,
+                        color = BiliFlowTokens.TextPrimary,
+                        fontSize = controlTextSize,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else Row(
                 modifier = Modifier.weight(1f),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
@@ -952,7 +1053,7 @@ fun FeedScreen(
             // 空点击仅消费事件（沿用中心图标弹跳），避免穿透手势层误暂停；搜索功能不在本期范围。
             LiquidGlassSurface(
                 shape = CircleShape,
-                onClick = { },
+                onClick = { showSearch = true },
                 modifier = Modifier.size(controlSize)
             ) {
                 Icon(
@@ -978,39 +1079,14 @@ fun FeedScreen(
         // 评论区：由右侧评论按钮或双击手势唤起（覆盖层，不随页滑动）
         if (currentVideo != null) {
             if (showComments) {
-                val commentPage by produceState(
-                    initialValue = CommentPage(emptyList()),
-                    currentVideo.id,
-                    showComments
-                ) {
-                    value = try {
-                        activeRepository.comments(currentVideo)
-                    } catch (e: Exception) {
-                        CommentPage(emptyList())
-                    }
-                    value.totalCount?.let { updateCommentCount(currentVideo.id, it) }
-                }
-                val merged = localComments[currentVideo.id].orEmpty() + commentPage.comments
                 CommentSheet(
-                    videoTitle = currentVideo.title,
-                    comments = merged,
-                    loggedIn = activeRepository.isLoggedIn,
+                    video = currentVideo,
+                    repository = activeRepository,
+                    ownMid = credentials.mid(),
                     onDismiss = { showComments = false },
-                    onAddComment = { text ->
-                        scope.launch {
-                            val added = try {
-                                activeRepository.addComment(currentVideo, text)
-                                    ?: CommentItem("local-${System.currentTimeMillis()}", "我", text)
-                            } catch (e: Exception) {
-                                notice = e.message ?: "评论发表失败"
-                                // 未登录 / 接口异常时保留本地占位，交互链路仍可验证
-                                CommentItem("local-${System.currentTimeMillis()}", "我（本地）", text)
-                            }
-                            localComments = localComments + (
-                                currentVideo.id to (localComments[currentVideo.id].orEmpty() + added)
-                            )
-                        }
-                    }
+                    onNotice = { notice = it },
+                    onCountLoaded = { updateCommentCount(currentVideo.id, it) },
+                    onOpenLogin = { showAccountSheet = true }
                 )
             }
         }
@@ -1075,6 +1151,86 @@ fun FeedScreen(
             )
         }
 
+        // 10a. 长按中间 1/3 弹出的功能面板：复制 BV / 链接 / 分享 / 弹幕与倍速快捷项
+        if (showQuickActions && currentVideo != null) {
+            QuickActionPanel(
+                title = currentVideo.title,
+                bvid = currentVideo.bvid,
+                danmakuEnabled = danmakuEnabled,
+                speed = playbackSpeed,
+                onDismiss = { showQuickActions = false },
+                onNotice = { notice = it },
+                onToggleDanmaku = {
+                    danmakuEnabled = !danmakuEnabled
+                    settings.danmakuEnabled = danmakuEnabled
+                },
+                onCycleSpeed = {
+                    val nextIndex = SpeedOptions
+                        .indexOfFirst { it >= playbackSpeed - 0.01f }
+                        .let { if (it == -1) 0 else (it + 1) % SpeedOptions.size }
+                    speedLocked = false
+                    playbackSpeed = SpeedOptions[nextIndex]
+                }
+            )
+        }
+
+        // 10b. 作者半屏页：资料 / 关注 / TA 的视频，点击投稿进作者刷流
+        showAuthorSheet?.let { target ->
+            AuthorSheet(
+                mid = target.mid,
+                fallbackName = target.name,
+                fallbackAvatar = target.avatar,
+                repository = activeRepository,
+                onDismiss = { showAuthorSheet = null },
+                onOpenAuthorFeed = { spec, videoId ->
+                    pendingScrollVideoId = videoId
+                    customFeed = spec
+                },
+                onNotice = { notice = it }
+            )
+        }
+
+        // 11a. 全屏搜索页：热搜 / 历史 / 联想 / 分类结果，点结果直接进刷流
+        if (showSearch) {
+            SearchScreen(
+                repository = activeRepository,
+                settings = settings,
+                onDismiss = { showSearch = false },
+                onOpenSearchFeed = { spec, videoId ->
+                    pendingScrollVideoId = videoId
+                    customFeed = spec
+                    showSearch = false
+                },
+                onOpenAuthor = { mid, name ->
+                    showSearch = false
+                    showAuthorSheet = AuthorTarget(mid, name)
+                }
+            )
+        }
+
+        // 11b. 左侧抽屉：右缘手势或左上菜单唤出，账号卡 / 个人内容 / 设置 / 关于
+        if (showDrawer) {
+            DrawerSheet(
+                profile = profile,
+                loggedIn = activeRepository.isLoggedIn,
+                settings = settings,
+                onDismiss = { showDrawer = false },
+                onOpenAccount = {
+                    showDrawer = false
+                    showAccountSheet = true
+                },
+                onSelectSource = { selected ->
+                    customFeed = null
+                    source = selected
+                },
+                onSelectCustomFeed = { spec -> customFeed = spec },
+                onSettingsChanged = {
+                    autoPlayNext = settings.autoPlayNext
+                    danmakuEnabled = settings.danmakuEnabled
+                }
+            )
+        }
+
         // 12. 画中画：小窗只保留视频画面，遮住全部交互 UI；播放与状态不中断
         if (pipMode) {
             Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
@@ -1091,6 +1247,9 @@ fun FeedScreen(
         }
     }
 }
+
+/** 作者半屏页的目标 UP 主。 */
+private data class AuthorTarget(val mid: Long, val name: String, val avatar: String = "")
 
 /** 倍速档位文字：去掉尾部的 0 与小数点（1f → "1"，0.75f → "0.75"，1.25f → "1.25"）。 */
 private fun formatSpeed(speed: Float): String =

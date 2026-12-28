@@ -55,6 +55,7 @@ fun DanmakuLayer(
     positionMs: () -> Long,
     enabled: Boolean,
     lanes: Int = 0,
+    opacity: Float = 0.9f,
     modifier: Modifier = Modifier
 ) {
     if (!enabled || items.isEmpty()) return
@@ -101,8 +102,8 @@ fun DanmakuLayer(
                     drawRect(
                         brush = Brush.horizontalGradient(
                             0f to Color.Transparent,
-                            0.07f to Color.White.copy(alpha = 0.9f),
-                            0.93f to Color.White.copy(alpha = 0.9f),
+                            0.07f to Color.White.copy(alpha = opacity),
+                            0.93f to Color.White.copy(alpha = opacity),
                             1f to Color.Transparent
                         ),
                         blendMode = BlendMode.DstIn

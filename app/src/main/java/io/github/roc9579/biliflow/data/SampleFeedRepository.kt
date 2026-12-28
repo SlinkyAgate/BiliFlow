@@ -67,7 +67,7 @@ class SampleFeedRepository : FeedRepository {
             FeedSource.TRENDING -> samples.asReversed()
         }
 
-    override suspend fun comments(video: VideoItem, page: Int): CommentPage = CommentPage(
+    override suspend fun comments(video: VideoItem, page: Int, sort: String): CommentPage = CommentPage(
         comments = listOf(
             CommentItem("c-1", "示例用户 A", "离线示例评论：网络恢复后这里会显示真实评论。"),
             CommentItem("c-2", "示例用户 B", "上滑切换很顺手，长视频一键横屏也保留。"),
@@ -78,8 +78,12 @@ class SampleFeedRepository : FeedRepository {
 
     override suspend fun like(video: VideoItem, liked: Boolean): Boolean = true
 
-    override suspend fun addComment(video: VideoItem, text: String): CommentItem =
-        CommentItem("local-${System.currentTimeMillis()}", "我", text)
+    override suspend fun addComment(
+        video: VideoItem,
+        text: String,
+        rootId: String?,
+        parentId: String?
+    ): CommentItem = CommentItem("local-${System.currentTimeMillis()}", "我", text)
 
     override suspend fun resolvePlayback(video: VideoItem, qn: Int): PlayStreams? = null
 

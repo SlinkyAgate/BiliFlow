@@ -84,6 +84,7 @@ class CredentialStore(context: Context) {
     fun hasBuvid(): Boolean = !get("buvid3").isNullOrEmpty()
     val isLoggedIn: Boolean get() = !get("SESSDATA").isNullOrEmpty()
     fun csrf(): String = get("bili_jct").orEmpty()
+    fun mid(): Long = get("DedeUserID")?.toLongOrNull() ?: 0L
 
     /** 按浏览器正常请求方式组装 Cookie；未登录时也带 buvid 设备指纹。 */
     fun cookieHeader(): String = buildList {

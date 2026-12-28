@@ -1,0 +1,22 @@
+package io.github.roc9579.biliflow.data.model
+
+/**
+ * 刷流的临时来源：搜索结果 / UP 主投稿 / 账号个人内容。
+ *
+ * 与正式三源（推荐 / 关注 / 热门）一样，只按平台返回顺序消费，不排序、不加权、不自建推荐。
+ */
+sealed class CustomFeedSpec(open val label: String) {
+    data class Search(
+        val keyword: String,
+        val order: String = "totalrank",
+        val duration: Int = 0,
+        val partition: String = "",
+        val tab: String = "video"
+    ) : CustomFeedSpec("搜索：$keyword")
+
+    data class Author(val mid: Long, val name: String) : CustomFeedSpec(name)
+
+    data object History : CustomFeedSpec("历史记录")
+    data object WatchLater : CustomFeedSpec("稍后再看")
+    data object Favorites : CustomFeedSpec("收藏夹")
+}

@@ -1,0 +1,450 @@
+package io.github.roc9579.biliflow.ui.drawer
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.WatchLater
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import coil3.compose.AsyncImage
+import io.github.roc9579.biliflow.data.FeedSource
+import io.github.roc9579.biliflow.data.SettingsStore
+import io.github.roc9579.biliflow.data.model.CustomFeedSpec
+import io.github.roc9579.biliflow.data.remote.AccountProfile
+import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
+
+private enum class DrawerPage { Menu, Settings, About }
+
+/**
+ * 左侧抽屉：账号卡 + 个人内容入口 + 设置 + 关于。
+ * 与抖音 / B 站侧边栏一致：点遮罩收起，抽屉内可继续进入设置与关于子页。
+ */
+@Composable
+fun DrawerSheet(
+    profile: AccountProfile?,
+    loggedIn: Boolean,
+    settings: SettingsStore,
+    onDismiss: () -> Unit,
+    onOpenAccount: () -> Unit,
+    onSelectSource: (FeedSource) -> Unit,
+    onSelectCustomFeed: (CustomFeedSpec) -> Unit,
+    onSettingsChanged: () -> Unit
+) {
+    var page by remember { mutableStateOf(DrawerPage.Menu) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(3f)
+    ) {
+        // 遮罩：消费点击，避免穿透到后面的视频手势层
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.62f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onDismiss() }
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .fillMaxHeight()
+                .width(310.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color(0xFF1B2234),
+                        1f to Color(0xFF0E1320)
+                    )
+                )
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            when (page) {
+                DrawerPage.Menu -> MenuPage(
+                    profile = profile,
+                    loggedIn = loggedIn,
+                    onDismiss = onDismiss,
+                    onOpenAccount = onOpenAccount,
+                    onSelectSource = onSelectSource,
+                    onSelectCustomFeed = onSelectCustomFeed,
+                    onOpenSettings = { page = DrawerPage.Settings },
+                    onOpenAbout = { page = DrawerPage.About }
+                )
+                DrawerPage.Settings -> SettingsPage(
+                    settings = settings,
+                    onBack = { page = DrawerPage.Menu },
+                    onChanged = onSettingsChanged
+                )
+                DrawerPage.About -> AboutPage(onBack = { page = DrawerPage.Menu })
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuPage(
+    profile: AccountProfile?,
+    loggedIn: Boolean,
+    onDismiss: () -> Unit,
+    onOpenAccount: () -> Unit,
+    onSelectSource: (FeedSource) -> Unit,
+    onSelectCustomFeed: (CustomFeedSpec) -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenAbout: () -> Unit
+) {
+    // 顶部账号卡
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color.White.copy(alpha = 0.05f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onOpenAccount() }
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(BiliFlowTokens.BiliPinkSoft),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!profile?.faceUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = profile.faceUrl,
+                    contentDescription = "账号头像",
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Text(
+                    text = profile?.name?.take(1) ?: "登",
+                    color = BiliFlowTokens.BiliPink,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = profile?.name ?: "未登录",
+                color = BiliFlowTokens.TextPrimary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = if (loggedIn) "点击管理账号 / 扫码登录" else "点击扫码或导入 Cookie 登录",
+                color = BiliFlowTokens.TextMuted,
+                fontSize = 11.sp
+            )
+        }
+        Icon(
+            imageVector = Icons.Filled.ChevronRight,
+            contentDescription = null,
+            tint = BiliFlowTokens.TextMuted
+        )
+    }
+
+    Spacer(Modifier.height(16.dp))
+    Text("内容", color = BiliFlowTokens.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+    Spacer(Modifier.height(6.dp))
+    DrawerItem(
+        icon = Icons.Filled.Star,
+        title = "我的关注",
+        subtitle = "按官方动态顺序浏览已关注 UP 主"
+    ) {
+        onDismiss()
+        onSelectSource(FeedSource.FOLLOWING)
+    }
+    DrawerItem(
+        icon = Icons.Filled.History,
+        title = "历史记录",
+        subtitle = "账号观看历史（需登录）"
+    ) {
+        onDismiss()
+        onSelectCustomFeed(CustomFeedSpec.History)
+    }
+    DrawerItem(
+        icon = Icons.Filled.WatchLater,
+        title = "稍后再看",
+        subtitle = "稍后再看列表（需登录）"
+    ) {
+        onDismiss()
+        onSelectCustomFeed(CustomFeedSpec.WatchLater)
+    }
+    DrawerItem(
+        icon = Icons.Filled.Star,
+        title = "收藏夹",
+        subtitle = "默认收藏夹内容（需登录）"
+    ) {
+        onDismiss()
+        onSelectCustomFeed(CustomFeedSpec.Favorites)
+    }
+
+    Spacer(Modifier.height(12.dp))
+    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+    Spacer(Modifier.height(12.dp))
+
+    DrawerItem(icon = Icons.Filled.Settings, title = "设置", subtitle = "自动连播、清晰度与弹幕") {
+        onOpenSettings()
+    }
+    DrawerItem(icon = Icons.Filled.Info, title = "关于", subtitle = "开源协议、隐私与非官方声明") {
+        onOpenAbout()
+    }
+}
+
+@Composable
+private fun DrawerItem(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onClick() }
+            .padding(vertical = 10.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = BiliFlowTokens.TextPrimary,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = BiliFlowTokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = BiliFlowTokens.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(
+            imageVector = Icons.Filled.ChevronRight,
+            contentDescription = null,
+            tint = BiliFlowTokens.TextMuted,
+            modifier = Modifier.size(16.dp)
+        )
+    }
+}
+
+@Composable
+private fun SubPageHeader(title: String, onBack: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = BiliFlowTokens.TextPrimary)
+        }
+        Text(title, color = BiliFlowTokens.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+    }
+    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+    Spacer(Modifier.height(12.dp))
+}
+
+@Composable
+private fun SettingsPage(
+    settings: SettingsStore,
+    onBack: () -> Unit,
+    onChanged: () -> Unit
+) {
+    // 订阅设置变更版本号：普通 SharedPreferences 属性变化无法被 Compose 观察，
+    // 读取 revision 后每次写入偏好都会触发本页重组，Switch / Slider 即时刷新
+    @Suppress("UNUSED_VARIABLE")
+    val revision = settings.revision
+    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+        SubPageHeader("设置", onBack)
+
+        SettingSwitchRow(
+            title = "自动连播",
+            subtitle = "当前视频播完后自动切到下一条",
+            checked = settings.autoPlayNext
+        ) {
+            settings.autoPlayNext = it
+            onChanged()
+        }
+
+        HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 12.dp))
+        Text("默认清晰度", color = BiliFlowTokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text(
+            "仅设定请求偏好，最终档位取决于平台本次实际下发的视频流",
+            color = BiliFlowTokens.TextMuted,
+            fontSize = 10.sp
+        )
+        Spacer(Modifier.height(8.dp))
+        val qualityChoices = listOf(0 to "自动", 16 to "360P", 32 to "480P", 64 to "720P", 80 to "1080P")
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            qualityChoices.forEach { (qn, label) ->
+                val selected = settings.defaultQuality == qn
+                Text(
+                    text = label,
+                    color = if (selected) BiliFlowTokens.TextPrimary else BiliFlowTokens.TextMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (selected) BiliFlowTokens.BiliPink.copy(alpha = 0.30f)
+                            else Color.White.copy(alpha = 0.06f)
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            settings.defaultQuality = qn
+                            onChanged()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+        }
+
+        HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 12.dp))
+        SettingSwitchRow(
+            title = "显示弹幕",
+            subtitle = "在画面上方黑边显示 4 行公开弹幕",
+            checked = settings.danmakuEnabled
+        ) {
+            settings.danmakuEnabled = it
+            onChanged()
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "弹幕行数：${settings.danmakuLines} 行",
+            color = BiliFlowTokens.TextPrimary,
+            fontSize = 13.sp
+        )
+        Slider(
+            value = settings.danmakuLines.toFloat(),
+            onValueChange = {
+                settings.danmakuLines = it.toInt()
+                onChanged()
+            },
+            valueRange = 2f..6f,
+            steps = 3
+        )
+        Text(
+            "弹幕不透明度：${"%.0f".format(settings.danmakuOpacity * 100)}%",
+            color = BiliFlowTokens.TextPrimary,
+            fontSize = 13.sp
+        )
+        Slider(
+            value = settings.danmakuOpacity,
+            onValueChange = {
+                settings.danmakuOpacity = it
+                onChanged()
+            },
+            valueRange = 0.4f..1f
+        )
+
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "偏好设置仅保存在本机，不包含账号凭据。",
+            color = BiliFlowTokens.TextMuted,
+            fontSize = 10.sp
+        )
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = BiliFlowTokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = BiliFlowTokens.TextMuted, fontSize = 10.sp)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun AboutPage(onBack: () -> Unit) {
+    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+        SubPageHeader("关于 BiliFlow", onBack)
+        Text("版本 0.3.0-m3 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
+        Spacer(Modifier.height(12.dp))
+        AboutBlock(
+            "非官方声明",
+            "BiliFlow 是独立的非官方项目，与哔哩哔哩及其运营方无任何关联、授权或背书；不使用官方 Logo 与品牌视觉素材，内容版权归对应权利方所有。"
+        )
+        AboutBlock(
+            "内容与隐私",
+            "内容按 Web 端公开接口的返回顺序消费，不自建推荐算法、不做签名逆向或风控绕过。登录凭据仅由用户主动授权后经 Android Keystore 加密保存在本机，不上传、不写入日志。"
+        )
+        AboutBlock(
+            "使用提示",
+            "第三方客户端可能涉及平台条款与账号风险，请自行评估后使用。GitHub：roc9579/BiliFlow。"
+        )
+    }
+}
+
+@Composable
+private fun AboutBlock(title: String, body: String) {
+    Column(modifier = Modifier.padding(bottom = 14.dp)) {
+        Text(title, color = BiliFlowTokens.BiliPink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Text(body, color = BiliFlowTokens.TextMuted, fontSize = 11.sp, lineHeight = 18.sp)
+    }
+}

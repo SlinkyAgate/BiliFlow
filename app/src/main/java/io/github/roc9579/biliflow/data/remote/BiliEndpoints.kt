@@ -25,6 +25,24 @@ object BiliEndpoints {
     const val QR_GENERATE = "/x/passport-login/web/qrcode/generate"
     const val QR_POLL = "/x/passport-login/web/qrcode/poll"
 
+    // 搜索：热搜 / 联想 / 分类结果（均为 Web 端浏览器正常访问的公开路径）
+    const val SEARCH_SUGGEST_HOST = "https://s.search.bilibili.com"
+    const val SEARCH_HOT = "/x/web-interface/search/square"
+    const val SEARCH_SUGGEST = "/main/suggest"
+    const val SEARCH_TYPE = "/x/web-interface/search/type"
+    // UP 主资料与投稿列表
+    const val CARD = "/x/web-interface/card"
+    const val SPACE_ARC = "/x/space/wbi/arc/search"
+    const val RELATION_MODIFY = "/x/relation/modify"
+    // 评论扩展：回复 / 点赞点踩 / 删除
+    const val REPLY_ACTION = "/x/v2/reply/action"
+    const val REPLY_DEL = "/x/v2/reply/del"
+    // 账号个人内容：历史 / 稍后再看 / 收藏夹
+    const val HISTORY_CURSOR = "/x/web-interface/history/cursor"
+    const val WATCH_LATER = "/x/v2/history/toview"
+    const val FAV_FOLDERS = "/x/v3/fav/folder/created/list-all"
+    const val FAV_RESOURCES = "/x/v3/fav/resource/list"
+
     /** 桌面浏览器 UA；与 Web 端正常访问保持一致，不伪装官方 App。 */
     const val UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"

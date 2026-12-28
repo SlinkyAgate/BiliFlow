@@ -7,6 +7,7 @@ import io.github.roc9579.biliflow.data.remote.BiliApiClient
 import io.github.roc9579.biliflow.data.remote.BuvidProvider
 import io.github.roc9579.biliflow.data.remote.CredentialStore
 import io.github.roc9579.biliflow.data.remote.QrLoginClient
+import io.github.roc9579.biliflow.data.SettingsStore
 import io.github.roc9579.biliflow.data.remote.WbiSigner
 import io.github.roc9579.biliflow.player.PlayerController
 import org.koin.android.ext.koin.androidContext
@@ -15,6 +16,7 @@ import org.koin.dsl.module
 val appModule = module {
     // 凭据与网络层：设备指纹、WBI 签名器、统一 API 客户端各自独立
     single { CredentialStore(androidContext()) }
+    single { SettingsStore(androidContext()) }
     single { BiliApiClient(get()) }
     single { WbiSigner(get()) }
     single { BuvidProvider(get(), get()) }

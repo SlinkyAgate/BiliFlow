@@ -16,16 +16,25 @@ data class VideoItem(
     val localResId: Int? = null,
     val coverUrl: String = "",
     val authorAvatar: String = "",
+    val authorMid: Long = 0L,
     val durationSec: Int = 0,
     val aid: Long = 0L,
     val cid: Long = 0L,
     val bvid: String = ""
 )
 
+/** 一条评论；replies 为楼中楼预览，rootId 表示回复所属主评论。 */
 data class CommentItem(
     val id: String,
     val author: String,
-    val content: String
+    val content: String,
+    val timeText: String = "",
+    val likeCount: Int = 0,
+    val authorAvatar: String = "",
+    val mid: Long = 0L,
+    val liked: Boolean = false,
+    val replies: List<CommentItem> = emptyList(),
+    val rootId: String = ""
 )
 
 /** playurl 返回的清晰度档位；available 表示本次响应实际下发了该档位的视频流。 */

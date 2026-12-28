@@ -1,10 +1,15 @@
 package io.github.roc9579.biliflow.data
 
+import io.github.roc9579.biliflow.data.model.AuthorProfile
 import io.github.roc9579.biliflow.data.model.CommentItem
 import io.github.roc9579.biliflow.data.model.CommentPage
+import io.github.roc9579.biliflow.data.model.CustomFeedSpec
 import io.github.roc9579.biliflow.data.model.DanmakuItem
+import io.github.roc9579.biliflow.data.model.HotSearchItem
 import io.github.roc9579.biliflow.data.model.PlayStreams
 import io.github.roc9579.biliflow.data.model.QualityOption
+import io.github.roc9579.biliflow.data.model.SearchAuthor
+import io.github.roc9579.biliflow.data.model.SearchResult
 import io.github.roc9579.biliflow.data.model.VideoItem
 import io.github.roc9579.biliflow.data.remote.BiliApiClient
 import io.github.roc9579.biliflow.data.remote.BiliApiException
@@ -107,6 +112,7 @@ class BiliFeedRepository(
             title = archive.optString("title").ifEmpty { archive.optString("desc") },
             author = author?.optString("name").orEmpty().ifEmpty { "UP 主" },
             authorAvatar = author?.optString("face").orEmpty().https(),
+            authorMid = author?.optLong("mid") ?: 0L,
             coverUrl = archive.optString("cover").https(),
             likeCount = 0,
             commentCount = stat?.optInt("reply") ?: 0,
@@ -144,6 +150,7 @@ class BiliFeedRepository(
             title = optString("title"),
             author = owner?.optString("name").orEmpty().ifEmpty { "UP 主" },
             authorAvatar = owner?.optString("face").orEmpty().https(),
+            authorMid = owner?.optLong("mid") ?: 0L,
             coverUrl = optString("pic").https(),
             likeCount = stat?.optInt("like") ?: 0,
             commentCount = stat?.optInt("reply") ?: 0,
@@ -244,7 +251,7 @@ class BiliFeedRepository(
         return DanmakuXmlParser.parse(DanmakuXmlParser.decode(bytes))
     }
 
-    override suspend fun comments(video: VideoItem, page: Int): CommentPage {
+    override suspend fun comments(video: VideoItem, page: Int, sort: String): CommentPage {
         val aid = if (video.aid > 0L) video.aid else view(video.bvid)?.optLong("aid") ?: 0L
         if (aid <= 0L) return CommentPage(emptyList())
         val json = api.get(
@@ -254,23 +261,114 @@ class BiliFeedRepository(
                 "oid" to aid.toString(),
                 "pn" to page.toString(),
                 "ps" to "20",
-                "sort" to "2"
+                "sort" to sort
             )
         )
-        val data = json.optJSONObject("data")
-        val replies = data?.optJSONArray("replies") ?: return CommentPage(emptyList())
-        val total = data.optJSONObject("page")?.optInt("count")?.takeIf { it > 0 }
-        val comments = (0 until replies.length()).mapNotNull { index ->
-            val item = replies.optJSONObject(index) ?: return@mapNotNull null
-            val content = item.optJSONObject("content")?.optString("message").orEmpty()
-            if (content.isEmpty()) return@mapNotNull null
-            CommentItem(
-                id = item.optString("rpid"),
-                author = item.optJSONObject("member")?.optString("uname").orEmpty().ifEmpty { "用户" },
-                content = content
+        return parseCommentPage(json.optJSONObject("data"))
+    }
+
+    override suspend fun commentReplies(video: VideoItem, rootId: String, page: Int): CommentPage {
+        requireLogin()
+        val aid = if (video.aid > 0L) video.aid else view(video.bvid)?.optLong("aid") ?: 0L
+        if (aid <= 0L) return CommentPage(emptyList())
+        val json = api.get(
+            BiliEndpoints.REPLY,
+            mapOf(
+                "type" to "1",
+                "oid" to aid.toString(),
+                "root" to rootId,
+                "pn" to page.toString(),
+                "ps" to "20"
             )
+        )
+        return parseCommentPage(json.optJSONObject("data"))
+    }
+
+    override suspend fun commentAction(video: VideoItem, rpid: String, action: Int): Boolean {
+        requireLogin()
+        val aid = if (video.aid > 0L) video.aid else view(video.bvid)?.optLong("aid") ?: 0L
+        if (aid <= 0L) return false
+        api.postForm(
+            BiliEndpoints.REPLY_ACTION,
+            mapOf(
+                "type" to "1",
+                "oid" to aid.toString(),
+                "rpid" to rpid,
+                "action" to action.toString(),
+                "csrf" to credentials.csrf()
+            )
+        )
+        return true
+    }
+
+    override suspend fun deleteComment(video: VideoItem, rpid: String): Boolean {
+        requireLogin()
+        val aid = if (video.aid > 0L) video.aid else view(video.bvid)?.optLong("aid") ?: 0L
+        if (aid <= 0L) return false
+        api.postForm(
+            BiliEndpoints.REPLY_DEL,
+            mapOf(
+                "type" to "1",
+                "oid" to aid.toString(),
+                "rpid" to rpid,
+                "csrf" to credentials.csrf()
+            )
+        )
+        return true
+    }
+
+    private fun parseCommentPage(data: JSONObject?): CommentPage {
+        if (data == null) return CommentPage(emptyList())
+        val replies = data.optJSONArray("replies")
+        val comments = if (replies == null) emptyList() else
+            (0 until replies.length()).mapNotNull { index ->
+                replies.optJSONObject(index)?.toCommentItem()
+            }
+        val pageObj = data.optJSONObject("page")
+        val total = pageObj?.optInt("count")?.takeIf { it > 0 }
+        val num = pageObj?.optInt("num", 1) ?: 1
+        val pages = pageObj?.optInt("pages", 1) ?: 1
+        return CommentPage(comments, total, hasMore = num < pages && comments.isNotEmpty())
+    }
+
+    private fun JSONObject.toCommentItem(): CommentItem? {
+        val message = optJSONObject("content")?.optString("message").orEmpty()
+        if (message.isEmpty()) return null
+        val member = optJSONObject("member")
+        val preview = optJSONObject("reply")?.let { r ->
+            val text = r.optJSONObject("content")?.optString("message").orEmpty()
+            if (text.isEmpty()) emptyList() else listOf(
+                CommentItem(
+                    id = optString("rpid") + "-preview",
+                    author = r.optJSONObject("member")?.optString("uname").orEmpty().ifEmpty { "用户" },
+                    content = text
+                )
+            )
+        }.orEmpty()
+        return CommentItem(
+            id = optString("rpid"),
+            author = member?.optString("uname").orEmpty().ifEmpty { "用户" },
+            content = message,
+            timeText = relativeTime(optLong("ctime")),
+            likeCount = optInt("like", 0),
+            authorAvatar = member?.optString("avatar").orEmpty().https(),
+            mid = member?.optLong("mid") ?: 0L,
+            liked = optInt("is_liked", 0) == 1,
+            replies = preview,
+            rootId = optString("root")
+        )
+    }
+
+    private fun relativeTime(ctimeSec: Long): String {
+        if (ctimeSec <= 0L) return ""
+        val diff = System.currentTimeMillis() / 1000L - ctimeSec
+        return when {
+            diff < 60 -> "刚刚"
+            diff < 3600 -> "${diff / 60}分钟前"
+            diff < 86400 -> "${diff / 3600}小时前"
+            diff < 86400 * 30 -> "${diff / 86400}天前"
+            else -> java.text.SimpleDateFormat("MM-dd", java.util.Locale.CHINA).format(java.util.Date(ctimeSec * 1000L))
         }
-        return CommentPage(comments, total)
     }
 
     override suspend fun like(video: VideoItem, liked: Boolean): Boolean {
@@ -286,18 +384,25 @@ class BiliFeedRepository(
         return true
     }
 
-    override suspend fun addComment(video: VideoItem, text: String): CommentItem {
+    override suspend fun addComment(
+        video: VideoItem,
+        text: String,
+        rootId: String?,
+        parentId: String?
+    ): CommentItem {
         requireLogin()
         val aid = if (video.aid > 0L) video.aid else view(video.bvid)?.optLong("aid") ?: 0L
         if (aid <= 0L) throw BiliApiException(-400, "无法定位该视频的评论区")
         val json = api.postForm(
             BiliEndpoints.REPLY_ADD,
-            mapOf(
-                "type" to "1",
-                "oid" to aid.toString(),
-                "message" to text,
-                "csrf" to credentials.csrf()
-            )
+            buildMap {
+                put("type", "1")
+                put("oid", aid.toString())
+                put("message", text)
+                put("csrf", credentials.csrf())
+                rootId?.takeIf { it.isNotEmpty() }?.let { put("root", it) }
+                parentId?.takeIf { it.isNotEmpty() }?.let { put("parent", it) }
+            }
         )
         val rpid = json.optJSONObject("data")?.optJSONObject("reply_info")?.optString("rpid").orEmpty()
         return CommentItem(rpid.ifEmpty { "local-${System.currentTimeMillis()}" }, "我", text)
@@ -310,6 +415,267 @@ class BiliFeedRepository(
         if (!credentials.isLoggedIn) {
             throw BiliApiException(-101, "该操作需要登录后才能使用")
         }
+    }
+
+    // ---------- 搜索：热搜 / 联想 / 分类结果 ----------
+
+    override suspend fun hotSearch(): List<HotSearchItem> {
+        val array = api.get(BiliEndpoints.SEARCH_HOT, mapOf("limit" to "10"))
+            .optJSONObject("data")?.optJSONObject("trending")?.optJSONArray("list") ?: return emptyList()
+        return (0 until array.length()).mapNotNull { i ->
+            val obj = array.optJSONObject(i) ?: return@mapNotNull null
+            val keyword = obj.optString("keyword").ifEmpty { obj.optString("show_name") }
+            keyword.takeIf { it.isNotEmpty() }?.let {
+                HotSearchItem(it, obj.optString("show_name").ifEmpty { it }, obj.optInt("heat_score", 0))
+            }
+        }
+    }
+
+    override suspend fun searchSuggest(term: String): List<String> {
+        if (term.isBlank()) return emptyList()
+        val array = api.get(
+            BiliEndpoints.SEARCH_SUGGEST,
+            mapOf(
+                "term" to term,
+                "main_ver" to "v3",
+                "search_type" to "all",
+                "user_id" to "0",
+                "bonus_num" to "10"
+            ),
+            base = BiliEndpoints.SEARCH_SUGGEST_HOST
+        ).optJSONObject("result")?.optJSONArray("tag") ?: return emptyList()
+        return (0 until array.length()).mapNotNull { i ->
+            array.optJSONObject(i)?.optString("value")?.takeIf { it.isNotEmpty() }
+        }
+    }
+
+    override suspend fun search(
+        keyword: String,
+        tab: String,
+        order: String,
+        duration: Int,
+        partition: String,
+        page: Int
+    ): SearchResult {
+        require(keyword.isNotBlank())
+        buvid.ensure()
+        val params = buildMap {
+            put("search_type", tab)
+            put("keyword", keyword)
+            put("page", page.toString())
+            put("page_size", "20")
+            if (tab == "video") {
+                put("order", order)
+                if (duration > 0) put("duration", duration.toString())
+                if (partition.isNotEmpty()) put("tids", partition)
+            }
+        }
+        val json = api.getSigned(BiliEndpoints.SEARCH_TYPE, signer.signQuery(params))
+        val data = json.optJSONObject("data") ?: return SearchResult()
+        val result = data.optJSONArray("result") ?: return SearchResult()
+        val total = data.optJSONObject("pageinfo")?.optInt("total")?.takeIf { it > 0 }
+        if (tab == "bili_user") {
+            return SearchResult(
+                authors = (0 until result.length()).mapNotNull { i ->
+                    result.optJSONObject(i)?.toSearchAuthor()
+                },
+                totalCount = total
+            )
+        }
+        return SearchResult(
+            videos = (0 until result.length()).mapNotNull { i ->
+                result.optJSONObject(i)?.toSearchVideoItem()
+            },
+            totalCount = total
+        )
+    }
+
+    private fun JSONObject.toSearchVideoItem(): VideoItem? {
+        val bvid = optString("bvid")
+        if (bvid.isEmpty()) return null
+        val owner = optJSONObject("owner")
+        val stat = optJSONObject("stat")
+        return VideoItem(
+            id = bvid,
+            bvid = bvid,
+            aid = optLong("aid"),
+            cid = optLong("cid"),
+            title = cleanHtml(optString("title")),
+            // 搜索结果视频项用顶层 author / mid，而不是 owner 对象
+            author = optString("author").ifEmpty { owner?.optString("name").orEmpty() }.ifEmpty { "UP 主" },
+            authorAvatar = optString("face").ifEmpty { owner?.optString("face").orEmpty() }.https(),
+            authorMid = optLong("mid").takeIf { it > 0L } ?: owner?.optLong("mid") ?: 0L,
+            coverUrl = optString("pic").https(),
+            likeCount = stat?.optInt("like") ?: 0,
+            commentCount = stat?.optInt("review") ?: 0,
+            durationSec = parseDurationText(optString("duration"))
+        )
+    }
+
+    private fun JSONObject.toSearchAuthor(): SearchAuthor? {
+        val mid = optLong("mid")
+        if (mid <= 0L) return null
+        return SearchAuthor(
+            mid = mid,
+            name = cleanHtml(optString("uname")),
+            face = optString("face").https(),
+            fans = optLong("fans"),
+            sign = cleanHtml(optString("usign")),
+            videoCount = optInt("videos")
+        )
+    }
+
+    /** 搜索结果标题带 <em class="keyword"> 高亮标签与 HTML 实体，统一清洗为纯文本。 */
+    private fun cleanHtml(raw: String): String = raw
+        .replace(Regex("<[^>]+>"), "")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&#39;", "'")
+        .trim()
+
+    // ---------- UP 主资料与关注 ----------
+
+    override suspend fun authorProfile(mid: Long): AuthorProfile? {
+        val data = api.get(BiliEndpoints.CARD, mapOf("mid" to mid.toString(), "photo" to "false"))
+            .optJSONObject("data") ?: return null
+        val card = data.optJSONObject("card") ?: return null
+        return AuthorProfile(
+            mid = mid,
+            name = card.optString("name").ifEmpty { "UP 主" },
+            face = card.optString("face").https(),
+            fans = card.optLong("fans"),
+            sign = card.optString("sign"),
+            videoCount = data.optInt("archive_count"),
+            following = card.optInt("attention", 0) == 1 || data.optBoolean("following")
+        )
+    }
+
+    override suspend fun follow(mid: Long, follow: Boolean): Boolean {
+        requireLogin()
+        api.postForm(
+            BiliEndpoints.RELATION_MODIFY,
+            mapOf(
+                "fid" to mid.toString(),
+                "act" to if (follow) "1" else "2",
+                "csrf" to credentials.csrf()
+            )
+        )
+        return true
+    }
+
+    override suspend fun checkLogin(): Boolean {
+        val data = api.getUnchecked(BiliEndpoints.NAV).optJSONObject("data") ?: return false
+        return data.optBoolean("isLogin")
+    }
+
+    // ---------- 临时刷流来源：搜索 / UP 主投稿 / 历史 / 稍后再看 / 收藏夹 ----------
+
+    private var historyCursorMax: Long = 0L
+
+    override suspend fun feedCustom(spec: CustomFeedSpec, page: Int, pageSize: Int): List<VideoItem> {
+        buvid.ensure()
+        return when (spec) {
+            is CustomFeedSpec.Search -> search(spec.keyword, spec.tab, spec.order, spec.duration, spec.partition, page).videos
+            is CustomFeedSpec.Author -> authorVideos(spec.mid, page, pageSize)
+            CustomFeedSpec.History -> history(page, pageSize)
+            CustomFeedSpec.WatchLater -> watchLater(page, pageSize)
+            CustomFeedSpec.Favorites -> favorites(page, pageSize)
+        }
+    }
+
+    private suspend fun authorVideos(mid: Long, page: Int, pageSize: Int): List<VideoItem> {
+        val params = mapOf(
+            "mid" to mid.toString(),
+            "pn" to page.toString(),
+            "ps" to pageSize.toString(),
+            "order" to "pubdate"
+        )
+        val array = api.getSigned(BiliEndpoints.SPACE_ARC, signer.signQuery(params))
+            .optJSONObject("data")?.optJSONObject("list")?.optJSONArray("vlist") ?: return emptyList()
+        return (0 until array.length()).mapNotNull { i ->
+            array.optJSONObject(i)?.toSpaceVideoItem()
+        }
+    }
+
+    private fun JSONObject.toSpaceVideoItem(): VideoItem? {
+        val bvid = optString("bvid")
+        if (bvid.isEmpty()) return null
+        val stat = optJSONObject("stat")
+        return VideoItem(
+            id = bvid,
+            bvid = bvid,
+            aid = optLong("aid"),
+            title = cleanHtml(optString("title")),
+            author = optString("author").ifEmpty { "UP 主" },
+            authorMid = optLong("mid"),
+            coverUrl = optString("pic").https(),
+            likeCount = 0,
+            commentCount = stat?.optInt("video_review") ?: 0,
+            durationSec = parseDurationText(optString("length"))
+        )
+    }
+
+    private suspend fun history(page: Int, pageSize: Int): List<VideoItem> {
+        if (page <= 1) historyCursorMax = 0L
+        val data = api.get(
+            BiliEndpoints.HISTORY_CURSOR,
+            mapOf("max" to historyCursorMax.toString(), "ps" to pageSize.toString(), "business" to "archive")
+        ).optJSONObject("data") ?: return emptyList()
+        historyCursorMax = data.optJSONObject("cursor")?.optLong("max") ?: historyCursorMax
+        val array = data.optJSONArray("list") ?: return emptyList()
+        return (0 until array.length()).mapNotNull { i -> array.optJSONObject(i)?.toArchiveItem() }
+    }
+
+    private suspend fun watchLater(page: Int, pageSize: Int): List<VideoItem> {
+        val array = api.get(BiliEndpoints.WATCH_LATER).optJSONObject("data")?.optJSONArray("list")
+            ?: return emptyList()
+        val all = (0 until array.length()).mapNotNull { i -> array.optJSONObject(i)?.toArchiveItem() }
+        val from = (page - 1) * pageSize
+        return if (from >= all.size) emptyList() else all.drop(from).take(pageSize)
+    }
+
+    private suspend fun favorites(page: Int, pageSize: Int): List<VideoItem> {
+        val mid = credentials.mid()
+        if (mid <= 0L) throw BiliApiException(-101, "收藏夹需要登录后才能使用")
+        val folders = api.get(BiliEndpoints.FAV_FOLDERS, mapOf("up_mid" to mid.toString()))
+            .optJSONObject("data")?.optJSONArray("list") ?: return emptyList()
+        val mediaId = folders.optJSONObject(0)?.optLong("id") ?: 0L
+        if (mediaId <= 0L) return emptyList()
+        val array = api.get(
+            BiliEndpoints.FAV_RESOURCES,
+            mapOf(
+                "media_id" to mediaId.toString(),
+                "pn" to page.toString(),
+                "ps" to pageSize.toString(),
+                "platform" to "web"
+            )
+        ).optJSONObject("data")?.optJSONArray("medias") ?: return emptyList()
+        return (0 until array.length()).mapNotNull { i -> array.optJSONObject(i)?.toArchiveItem() }
+    }
+
+    /** 历史 / 稍后再看 / 收藏夹共用的稿件条目字段。 */
+    private fun JSONObject.toArchiveItem(): VideoItem? {
+        val bvid = optString("bvid")
+        if (bvid.isEmpty()) return null
+        // 收藏夹 / 历史 / 稍后再看的 UP 主字段可能是 owner 或 upper
+        val owner = optJSONObject("owner") ?: optJSONObject("upper")
+        val stat = optJSONObject("stat")
+        return VideoItem(
+            id = bvid,
+            bvid = bvid,
+            aid = optLong("aid"),
+            cid = optLong("cid"),
+            title = cleanHtml(optString("title")),
+            author = owner?.optString("name").orEmpty().ifEmpty { "UP 主" },
+            authorAvatar = owner?.optString("face").orEmpty().https(),
+            authorMid = owner?.optLong("mid") ?: 0L,
+            coverUrl = optString("pic").ifEmpty { optString("cover") }.https(),
+            likeCount = stat?.optInt("like") ?: 0,
+            commentCount = stat?.optInt("reply") ?: 0,
+            durationSec = optInt("duration")
+        )
     }
 
     /** 同一 qn 下可能有多条编码 / 码率不同的流：优先 AVC，其次低带宽，保证兼容与稳定。 */
@@ -344,6 +710,9 @@ class BiliFeedRepository(
         return url.takeIf { it.isNotEmpty() }?.https()
     }
 
-    private fun String.https(): String =
-        if (startsWith("http://")) replaceFirst("http://", "https://") else this
+    private fun String.https(): String = when {
+        startsWith("//") -> "https:$this"
+        startsWith("http://") -> replaceFirst("http://", "https://")
+        else -> this
+    }
 }

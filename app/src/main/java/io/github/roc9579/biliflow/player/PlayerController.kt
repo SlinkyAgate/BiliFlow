@@ -41,8 +41,12 @@ class PlayerController(
     private val cookieProvider: () -> String = { "" }
 ) {
     val player: ExoPlayer = ExoPlayer.Builder(context.applicationContext).build().apply {
-        repeatMode = Player.REPEAT_MODE_ONE
+        // 自动连播由 FeedScreen 在 Ended 时切到下一页；关闭时停在结束帧，不做单曲循环
+        repeatMode = Player.REPEAT_MODE_OFF
     }
+
+    /** 当前视频播完后是否自动切到下一条，由设置页控制。 */
+    var autoPlayNext: Boolean = true
 
     private val _state = MutableStateFlow<PlaybackState>(PlaybackState.Idle)
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
