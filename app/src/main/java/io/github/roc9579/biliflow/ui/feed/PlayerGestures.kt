@@ -11,12 +11,12 @@ import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 
 /**
- * 播放页统一手势层：
+ * 播放页统一手势层（横向分区，抖音式）：
  * - 单击：暂停/播放
- * - 双击：打开评论区
+ * - 双击：左 1/4 快退 10s，右 1/4 快进 10s，中间 2/4 打开评论区（回调收到横向比例 0..1）
  * - 双指捏合：放大/缩小画面
- * - 长按：临时把当前播放速度翻倍
- * - 长按下滑：锁定该倍速（松手后不恢复）
+ * - 长按左 1/3 或右 1/3：临时把当前播放速度翻倍；长按下滑锁定该倍速（松手后不恢复）
+ * - 长按中间 1/3：不触发倍速与锁定，通过 [onLongPressCenter] 预留给后续的功能面板
  *
  * 关键约束：VerticalPager 必须接管普通竖向拖动，所以本层只在「已确认属于自己」的
  * 手势（长按、缩放、tap 抬起）上 consume 事件，其余一律放行给父级 pager。
@@ -24,20 +24,25 @@ import androidx.compose.ui.input.pointer.pointerInput
  */
 internal fun Modifier.playerGestures(
     onTap: () -> Unit,
-    onDoubleTap: () -> Unit,
+    onDoubleTap: (xRatio: Float) -> Unit,
     onLongPressStart: () -> Unit,
     onLongPressEnd: (locked: Boolean) -> Unit,
     onLockProgress: (Float) -> Unit,
     onZoom: (Float) -> Unit,
     currentZoom: () -> Float,
-    lockThresholdPx: Float
+    lockThresholdPx: Float,
+    onLongPressCenter: () -> Unit = {}
 ): Modifier = pointerInput(Unit) {
+    val width = size.width.coerceAtLeast(1).toFloat()
     val longPressTimeout = viewConfiguration.longPressTimeoutMillis
     val doubleTapTimeout = viewConfiguration.doubleTapTimeoutMillis
     val slop = viewConfiguration.touchSlop
 
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
+        // 按下点的横向比例决定长按分区：左右各 1/3 倍速，中间 1/3 预留功能面板
+        val xRatio = (down.position.x / width).coerceIn(0f, 1f)
+        val longPressIsSpeed = xRatio < 1f / 3f || xRatio > 2f / 3f
         var longPressFired = false
         var locked = false
         var pinchActive = false
@@ -66,7 +71,7 @@ internal fun Modifier.playerGestures(
             if (event == null) {
                 longPressFired = true
                 tapValid = false
-                onLongPressStart()
+                if (longPressIsSpeed) onLongPressStart() else onLongPressCenter()
                 continue
             }
 
@@ -78,7 +83,7 @@ internal fun Modifier.playerGestures(
                 // 双指：捏合缩放画面
                 pressed.size >= 2 -> {
                     tapValid = false
-                    if (longPressFired) {
+                    if (longPressFired && longPressIsSpeed) {
                         onLockProgress(0f)
                         onLongPressEnd(locked)
                         longPressFired = false
@@ -101,20 +106,25 @@ internal fun Modifier.playerGestures(
                     event.changes.forEach { it.consume() }
                 }
 
-                // 长按中：消费移动，检测下滑锁定与松手恢复
+                // 长按中：仅左右 1/3 消费移动并检测下滑锁定；中间 1/3 不触发倍速
                 longPressFired -> {
                     val change = event.changes.firstOrNull { it.id == down.id }
                         ?: event.changes.first()
                     if (change.changedToUp()) {
-                        onLockProgress(0f)
-                        onLongPressEnd(locked)
+                        if (longPressIsSpeed) {
+                            onLockProgress(0f)
+                            onLongPressEnd(locked)
+                        }
                         change.consume()
                         tapValid = false
-                    } else {
+                    } else if (longPressIsSpeed) {
                         // 下滑距离映射到 0..1，驱动右下角速度按钮的圆环动画
                         val drag = change.position.y - longPressY
                         onLockProgress((drag / lockThresholdPx).coerceIn(0f, 1f))
                         if (drag > lockThresholdPx) locked = true
+                        event.changes.forEach { it.consume() }
+                    } else {
+                        // 中间 1/3 长按预留给功能面板：不显示锁定圆环，也不让事件滑走页面
                         event.changes.forEach { it.consume() }
                     }
                 }
@@ -138,7 +148,7 @@ internal fun Modifier.playerGestures(
         }
 
         if (tapValid && upPos != null) {
-            if (waitForSecondTap(doubleTapTimeout, slop)) onDoubleTap() else onTap()
+            if (waitForSecondTap(doubleTapTimeout, slop)) onDoubleTap(xRatio) else onTap()
         }
         onLockProgress(0f)
     }

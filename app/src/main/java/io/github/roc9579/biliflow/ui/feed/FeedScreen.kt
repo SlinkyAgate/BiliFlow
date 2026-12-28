@@ -332,10 +332,22 @@ fun FeedScreen(
             strengthPx = refractionStrengthPx
         )
 
-        // 播放页手势层：单击/双击/长按倍速/长按下滑锁定/双指捏合缩放
+        // 播放页手势层：横向分区——单击暂停，双击左 1/4 快退 / 右 1/4 快进 / 中间 2/4 评论，
+        // 长按左右 1/3 倍速（下滑锁定），中间 1/3 长按预留功能面板
         val gestureModifier = Modifier.playerGestures(
             onTap = { controller.togglePlay() },
-            onDoubleTap = { showComments = true },
+            onDoubleTap = { xRatio ->
+                when {
+                    xRatio < 0.25f -> controller.seekTo(
+                        (controller.player.currentPosition - 10_000L).coerceAtLeast(0L)
+                    )
+                    xRatio > 0.75f -> {
+                        val duration = controller.player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+                        controller.seekTo((controller.player.currentPosition + 10_000L).coerceAtMost(duration))
+                    }
+                    else -> showComments = true
+                }
+            },
             onLongPressStart = {
                 if (speedLocked) {
                     // 已锁定倍速：再次长按不再翻倍，直接解除锁定并恢复 1 倍速
@@ -366,7 +378,9 @@ fun FeedScreen(
                 gestureHint = if (value > 1.01f) "画面 ${"%.1f".format(value)}x" else null
             },
             currentZoom = { zoom },
-            lockThresholdPx = with(density) { (h * 0.055f).toPx() }
+            lockThresholdPx = with(density) { (h * 0.055f).toPx() },
+            // 中间 1/3 长按：预留给抖音式功能面板，本期不弹面板、也不触发倍速
+            onLongPressCenter = { }
         )
 
         // 1. 分页层直接承载每页画面与每页 UI，由 VerticalPager 原生整页滑动驱动抖音式换页；

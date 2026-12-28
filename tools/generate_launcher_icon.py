@@ -195,15 +195,26 @@ def draw_neon() -> Neon:
     return n
 
 
+def scale_neon(neon: Neon, factor: float = 1.22) -> Neon:
+    """围绕画布中心放大霓虹主体，压缩四周留白；天线与双脚仍留在圆形遮罩内。"""
+    side = int(round(SIZE * factor))
+    scaled = neon.core.resize((side, side), Image.LANCZOS)
+    left = (side - SIZE) // 2
+    top = (side - SIZE) // 2
+    out = Neon()
+    out.core = scaled.crop((left, top, left + SIZE, top + SIZE))
+    return out
+
+
 def foreground_only(neon: Neon) -> Image.Image:
     """透明底霓虹图，供自适应图标前景缩放使用。"""
     return neon.glow(Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0)))
 
 
 def adaptive_foreground(neon_fg: Image.Image, px: int) -> Image.Image:
-    """108dp 画布，内容收进中心 66dp 安全区（约 61% 边长）。"""
+    """108dp 画布，主体放大到约 70% 边长（圆形遮罩下天线与双脚不裁切）。"""
     canvas = Image.new("RGBA", (px, px), (0, 0, 0, 0))
-    inner = int(px * 0.60)
+    inner = int(px * 0.70)
     scaled = neon_fg.resize((inner, inner), Image.LANCZOS)
     offset = (px - inner) // 2
     canvas.alpha_composite(scaled, (offset, offset))
@@ -212,7 +223,7 @@ def adaptive_foreground(neon_fg: Image.Image, px: int) -> Image.Image:
 
 def main() -> None:
     bg = make_background()
-    neon = draw_neon()
+    neon = scale_neon(draw_neon(), 1.22)
     master = neon.glow(bg.copy())
     master.save(ROOT / "tools/icon_preview.png")
     fg = foreground_only(neon)
