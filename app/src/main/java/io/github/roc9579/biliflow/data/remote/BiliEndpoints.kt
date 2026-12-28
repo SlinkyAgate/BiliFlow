@@ -42,6 +42,21 @@ object BiliEndpoints {
     const val WATCH_LATER = "/x/v2/history/toview"
     const val FAV_FOLDERS = "/x/v3/fav/folder/created/list-all"
     const val FAV_RESOURCES = "/x/v3/fav/resource/list"
+    // M5 互动：点赞状态 / 投币 / 收藏 / 分享 / 稍后再看 / 发弹幕（Web 端公开写接口）
+    const val ARCHIVE_HAS_LIKE = "/x/web-interface/archive/has/like"
+    const val ARCHIVE_COINED = "/x/web-interface/archive/coined"
+    const val COIN_ADD = "/x/web-interface/coin/add"
+    const val FAV_DEAL = "/x/v3/fav/resource/deal"
+    const val SHARE_ADD = "/x/web-interface/share/add"
+    const val TOVIEW_ADD = "/x/v2/history/toview/add"
+    const val DM_POST = "/x/v2/dm/post"
+    const val ARCHIVE_RELATED = "/x/web-interface/archive/related"
+    const val PAGELIST = "/x/player/pagelist"
+    const val HISTORY_REPORT = "/x/v2/history/report"
+    // M6 内容广度：排行榜 / 分区最新 / 每周必看
+    const val RANKING_V2 = "/x/web-interface/ranking/v2"
+    const val REGION_DYNAMIC = "/x/web-interface/dynamic/region"
+    const val POPULAR_SERIES_ONE = "/x/web-interface/popular/series/one"
 
     /** 桌面浏览器 UA；与 Web 端正常访问保持一致，不伪装官方 App。 */
     const val UA =

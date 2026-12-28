@@ -8,10 +8,10 @@ package io.github.roc9579.biliflow.data.model
  */
 data class VideoItem(
     val id: String,
-    val title: String,
-    val author: String,
-    val likeCount: Int,
-    val commentCount: Int,
+    val title: String = "",
+    val author: String = "",
+    val likeCount: Int = 0,
+    val commentCount: Int = 0,
     val videoUrl: String = "",
     val localResId: Int? = null,
     val coverUrl: String = "",

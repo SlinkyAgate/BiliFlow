@@ -82,6 +82,8 @@ import io.github.roc9579.biliflow.data.remote.BiliApiException
 import io.github.roc9579.biliflow.data.remote.CredentialStore
 import io.github.roc9579.biliflow.data.model.CustomFeedSpec
 import io.github.roc9579.biliflow.data.model.DanmakuItem
+import io.github.roc9579.biliflow.data.model.InteractionState
+import io.github.roc9579.biliflow.data.model.PagePart
 import io.github.roc9579.biliflow.data.model.QualityOption
 import io.github.roc9579.biliflow.data.model.VideoItem
 import io.github.roc9579.biliflow.player.PlaybackProgress
@@ -136,7 +138,16 @@ fun FeedScreen(
     var showDrawer by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var showQuickActions by remember { mutableStateOf(false) }
+    var showDetail by remember { mutableStateOf(false) }
     var showAuthorSheet by remember { mutableStateOf<AuthorTarget?>(null) }
+    // M5 互动状态：登录态下从官方接口拉取，写操作后乐观更新，切视频时重置
+    var interaction by remember { mutableStateOf(InteractionState()) }
+    var coinedIds by remember { mutableStateOf(emptySet<String>()) }
+    var favedIds by remember { mutableStateOf(emptySet<String>()) }
+    // 分 P 选集：非 0 时用该 cid 重新解析同一 BV 的播放地址
+    var partCid by remember { mutableStateOf(0L) }
+    // M7 不感兴趣：本地跳过集合
+    var dislikedIds by remember { mutableStateOf(emptySet<String>()) }
     /** 从搜索结果 / 作者页进入刷流时，加载完成后定位到被点击的那条视频。 */
     var pendingScrollVideoId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(feedItems, pendingScrollVideoId) {
@@ -158,8 +169,8 @@ fun FeedScreen(
         if (isLoading) return
         isLoading = true
         try {
-            val list = customFeed?.let { activeRepository.feedCustom(it, page) }
-                ?: activeRepository.feed(source, page)
+            val list = (customFeed?.let { activeRepository.feedCustom(it, page) }
+                ?: activeRepository.feed(source, page)).filter { it.id !in dislikedIds }
             if (reset) {
                 feedItems = list
                 pagerState.scrollToPage(0)
@@ -277,11 +288,13 @@ fun FeedScreen(
         qualityOptions = emptyList()
         showQualityPicker = false
         danmakuItems = emptyList()
+        partCid = 0L
     }
 
-    // 切到新视频时解析播放地址；示例源仍走内置资源，真实源用 DASH 合并播放
-    LaunchedEffect(currentVideo?.id, source) {
-        val video = currentVideo ?: return@LaunchedEffect
+    // 切到新视频或切换分 P 时解析播放地址；示例源仍走内置资源，真实源用 DASH 合并播放
+    LaunchedEffect(currentVideo?.id, source, partCid) {
+        val base = currentVideo ?: return@LaunchedEffect
+        val video = if (partCid > 0L) base.copy(cid = partCid) else base
         video.localResId?.let { resId ->
             controller.load(
                 MediaItem.fromUri("android.resource://${context.packageName}/$resId"),
@@ -310,7 +323,8 @@ fun FeedScreen(
 
     /** 手动切档：重新请求同一 qn 的公开播放地址，并从当前进度续播，不跳回开头。 */
     fun switchQuality(qn: Int) {
-        val video = currentVideo ?: return
+        val base = currentVideo ?: return
+        val video = if (partCid > 0L) base.copy(cid = partCid) else base
         showQualityPicker = false
         qualityQn = qn
         scope.launch {
@@ -335,13 +349,68 @@ fun FeedScreen(
         }
     }
 
+    // 登录态下读取官方互动状态（点赞 / 投币 / 收藏），切视频或登录变化时刷新
+    LaunchedEffect(currentVideo?.id, accountVersion, activeRepository.isLoggedIn) {
+        val video = currentVideo ?: return@LaunchedEffect
+        interaction = try {
+            activeRepository.interactionState(video)
+        } catch (e: Exception) {
+            InteractionState()
+        }
+        likedIds = if (interaction.liked) likedIds + video.id else likedIds - video.id
+        coinedIds = if (interaction.coined) coinedIds + video.id else coinedIds - video.id
+        favedIds = if (interaction.faved) favedIds + video.id else favedIds - video.id
+    }
+
+    /** 统一互动入口：未登录引导登录，失败展示官方错误信息，成功给轻提示。 */
+    fun performInteraction(success: String, block: suspend () -> Boolean) {
+        if (!activeRepository.isLoggedIn) {
+            notice = "该操作需要登录后才能使用"
+            showAccountSheet = true
+            return
+        }
+        scope.launch {
+            try {
+                if (block()) notice = success
+            } catch (e: Exception) {
+                notice = e.message ?: "操作失败"
+            }
+        }
+    }
+
+    /** 点赞 / 取消点赞：右侧栏与「更多」面板共用同一套乐观更新逻辑。 */
+    fun toggleLike() {
+        val video = currentVideo ?: return
+        val nextLiked = !likedIds.contains(video.id)
+        likedIds = if (nextLiked) likedIds + video.id else likedIds - video.id
+        interaction = interaction.copy(liked = nextLiked)
+        if (!activeRepository.isLoggedIn) {
+            notice = "该操作需要登录后才能使用"
+            showAccountSheet = true
+            likedIds = if (nextLiked) likedIds - video.id else likedIds + video.id
+            interaction = interaction.copy(liked = !nextLiked)
+            return
+        }
+        scope.launch {
+            try {
+                activeRepository.like(video, nextLiked)
+                notice = if (nextLiked) "已点赞" else "已取消点赞"
+            } catch (e: Exception) {
+                likedIds = if (nextLiked) likedIds - video.id else likedIds + video.id
+                interaction = interaction.copy(liked = !nextLiked)
+                notice = e.message ?: "点赞失败"
+            }
+        }
+    }
+
     LaunchedEffect(playbackSpeed) {
         controller.setSpeed(playbackSpeed)
     }
 
     // 只读公开弹幕列表：按当前视频加载，接口异常时静默降级为空（不影响刷流）
-    LaunchedEffect(currentVideo?.id, activeRepository) {
-        val video = currentVideo ?: return@LaunchedEffect
+    LaunchedEffect(currentVideo?.id, activeRepository, partCid) {
+        val base = currentVideo ?: return@LaunchedEffect
+        val video = if (partCid > 0L) base.copy(cid = partCid) else base
         danmakuItems = try {
             activeRepository.danmaku(video)
         } catch (e: Exception) {
@@ -709,20 +778,7 @@ fun FeedScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             LiquidGlassSurface(
                                 shape = CircleShape,
-                                onClick = {
-                                    val videoId = currentVideo.id
-                                    val nextLiked = !liked
-                                    // 乐观更新；未登录或接口失败时回滚并给出提示
-                                    likedIds = if (nextLiked) likedIds + videoId else likedIds - videoId
-                                    scope.launch {
-                                        try {
-                                            activeRepository.like(currentVideo, nextLiked)
-                                        } catch (e: Exception) {
-                                            notice = e.message ?: "点赞失败"
-                                            likedIds = if (nextLiked) likedIds - videoId else likedIds + videoId
-                                        }
-                                    }
-                                },
+                                onClick = { toggleLike() },
                                 highlighted = liked,
                                 onBounds = { if (isCurrentPage) updateGlassRect(2, it) },
                                 modifier = Modifier.size(controlSize)
@@ -837,7 +893,15 @@ fun FeedScreen(
                     ) {
                         Text(text = "@${currentVideo.author}", style = authorStyle)
                         Spacer(Modifier.height(h * 0.008f))
-                        Text(text = currentVideo.title, style = captionTextStyle, maxLines = 2)
+                        Text(
+                            text = currentVideo.title,
+                            style = captionTextStyle,
+                            maxLines = 2,
+                            modifier = Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { showDetail = true }
+                        )
                         Spacer(Modifier.height(h * 0.010f))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
@@ -1067,7 +1131,7 @@ fun FeedScreen(
 
 
         Text(
-            text = if (activeRepository === fallbackRepository) "M3 · 离线示例" else "M3 · 实时内容",
+            text = if (activeRepository === fallbackRepository) "M5 · 离线示例" else "M5 · 实时内容",
             color = BiliFlowTokens.TextMuted,
             fontSize = 10.sp,
             modifier = Modifier
@@ -1151,13 +1215,15 @@ fun FeedScreen(
             )
         }
 
-        // 10a. 长按中间 1/3 弹出的功能面板：复制 BV / 链接 / 分享 / 弹幕与倍速快捷项
+        // 10a. 长按中间 1/3 弹出的抖音式「更多」网格面板：B 站互动 + 本地快捷项
         if (showQuickActions && currentVideo != null) {
             QuickActionPanel(
                 title = currentVideo.title,
                 bvid = currentVideo.bvid,
                 danmakuEnabled = danmakuEnabled,
                 speed = playbackSpeed,
+                loggedIn = activeRepository.isLoggedIn,
+                interaction = interaction,
                 onDismiss = { showQuickActions = false },
                 onNotice = { notice = it },
                 onToggleDanmaku = {
@@ -1170,6 +1236,84 @@ fun FeedScreen(
                         .let { if (it == -1) 0 else (it + 1) % SpeedOptions.size }
                     speedLocked = false
                     playbackSpeed = SpeedOptions[nextIndex]
+                },
+                onLike = { toggleLike() },
+                onCoin = {
+                    val video = currentVideo
+                    performInteraction("已投币 1 枚") {
+                        activeRepository.coin(video, 1).also {
+                            coinedIds = coinedIds + video.id
+                            interaction = interaction.copy(coined = true)
+                        }
+                    }
+                },
+                onFavorite = {
+                    val video = currentVideo
+                    val next = !favedIds.contains(video.id)
+                    performInteraction(if (next) "已收藏到默认收藏夹" else "已取消收藏") {
+                        activeRepository.favorite(video, next).also {
+                            favedIds = if (next) favedIds + video.id else favedIds - video.id
+                            interaction = interaction.copy(faved = next)
+                        }
+                    }
+                },
+                onTriple = {
+                    val video = currentVideo
+                    performInteraction("已一键三连") {
+                        activeRepository.tripleAction(video).also {
+                            likedIds = likedIds + video.id
+                            coinedIds = coinedIds + video.id
+                            favedIds = favedIds + video.id
+                            interaction = InteractionState(true, true, 2, true)
+                        }
+                    }
+                },
+                onWatchLater = {
+                    performInteraction("已加入稍后再看") { activeRepository.addWatchLater(currentVideo) }
+                },
+                onShare = {
+                    scope.launch { activeRepository.share(currentVideo) }
+                },
+                onOpenDetail = { showDetail = true },
+                onOpenRelated = {
+                    pendingScrollVideoId = null
+                    customFeed = CustomFeedSpec.Related(currentVideo.bvid, currentVideo.title.take(12))
+                },
+                onSendDanmaku = {
+                    showDetail = true
+                    notice = "在视频详情页可以发送弹幕"
+                },
+                onNotInterested = {
+                    val video = currentVideo
+                    dislikedIds = dislikedIds + video.id
+                    feedItems = feedItems.filter { it.id != video.id }
+                    notice = "已减少此类内容推荐"
+                }
+            )
+        }
+
+        // 10a-2. 视频详情半屏页：统计 / 简介 / 分 P 选集 / 发弹幕 / 相关推荐
+        if (showDetail && currentVideo != null) {
+            VideoDetailSheet(
+                video = currentVideo,
+                repository = activeRepository,
+                loggedIn = activeRepository.isLoggedIn,
+                currentPositionMs = controller.player.currentPosition,
+                onDismiss = { showDetail = false },
+                onNotice = { notice = it },
+                onOpenRelatedFeed = { spec, videoId ->
+                    pendingScrollVideoId = videoId
+                    customFeed = spec
+                    showDetail = false
+                },
+                onPlayPart = { part: PagePart ->
+                    partCid = part.cid
+                    showDetail = false
+                    notice = "已切换到 P${part.page} · ${part.part}"
+                },
+                onOpenLogin = {
+                    showDetail = false
+                    showAccountSheet = true
                 }
             )
         }

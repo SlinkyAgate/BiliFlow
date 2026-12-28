@@ -16,6 +16,13 @@ sealed class CustomFeedSpec(open val label: String) {
 
     data class Author(val mid: Long, val name: String) : CustomFeedSpec(name)
 
+    /** 某条视频的官方相关推荐，按返回顺序直接进刷流。 */
+    data class Related(val bvid: String, val title: String = "相关推荐") : CustomFeedSpec("相关推荐：$title")
+
+    /** 发现页的排行榜 / 分区 / 每周必看结果。 */
+    data class Discover(val kind: String, val rid: Int = 0, val labelText: String) : CustomFeedSpec(labelText)
+
+    data object LocalHistory : CustomFeedSpec("本地观看记录")
     data object History : CustomFeedSpec("历史记录")
     data object WatchLater : CustomFeedSpec("稍后再看")
     data object Favorites : CustomFeedSpec("收藏夹")

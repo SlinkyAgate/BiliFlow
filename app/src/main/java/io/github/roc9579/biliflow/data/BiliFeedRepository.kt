@@ -6,7 +6,11 @@ import io.github.roc9579.biliflow.data.model.CommentPage
 import io.github.roc9579.biliflow.data.model.CustomFeedSpec
 import io.github.roc9579.biliflow.data.model.DanmakuItem
 import io.github.roc9579.biliflow.data.model.HotSearchItem
+import io.github.roc9579.biliflow.data.model.InteractionState
+import io.github.roc9579.biliflow.data.model.PagePart
 import io.github.roc9579.biliflow.data.model.PlayStreams
+import io.github.roc9579.biliflow.data.model.VideoDetail
+import io.github.roc9579.biliflow.data.model.VideoStat
 import io.github.roc9579.biliflow.data.model.QualityOption
 import io.github.roc9579.biliflow.data.model.SearchAuthor
 import io.github.roc9579.biliflow.data.model.SearchResult
@@ -570,6 +574,229 @@ class BiliFeedRepository(
         return data.optBoolean("isLogin")
     }
 
+    // ---------- M5 互动与详情 ----------
+    // 端点与参数参考开源接口集合 SocialSisterYi/bilibili-API-collect 的 Web 端公开接口文档，
+    // 写操作一律由用户主动登录后携带本机 csrf 发起，不做私有协议 / 风控绕过。
+
+    override suspend fun videoDetail(video: VideoItem): VideoDetail? {
+        if (video.bvid.isEmpty()) return null
+        val data = view(video.bvid) ?: return null
+        val stat = data.optJSONObject("stat")
+        val owner = data.optJSONObject("owner")
+        val pages = data.optJSONArray("pages")?.let { array ->
+            (0 until array.length()).mapNotNull { i ->
+                val p = array.optJSONObject(i) ?: return@mapNotNull null
+                PagePart(
+                    cid = p.optLong("cid"),
+                    page = p.optInt("page", i + 1),
+                    part = p.optString("part"),
+                    durationSec = p.optInt("duration")
+                )
+            }
+        }.orEmpty()
+        return VideoDetail(
+            bvid = data.optString("bvid").ifEmpty { video.bvid },
+            aid = data.optLong("aid", video.aid),
+            cid = data.optLong("cid", video.cid),
+            title = data.optString("title").ifEmpty { video.title },
+            desc = data.optString("desc").ifEmpty { data.optString("dynamic") },
+            pubdate = data.optLong("pubdate"),
+            durationSec = data.optInt("duration"),
+            tname = data.optString("tname"),
+            tid = data.optInt("tid"),
+            stat = VideoStat(
+                view = stat?.optInt("view") ?: 0,
+                danmaku = stat?.optInt("danmaku") ?: 0,
+                reply = stat?.optInt("reply") ?: 0,
+                favorite = stat?.optInt("favorite") ?: 0,
+                coin = stat?.optInt("coin") ?: 0,
+                share = stat?.optInt("share") ?: 0,
+                like = stat?.optInt("like") ?: 0
+            ),
+            pages = pages,
+            ownerMid = owner?.optLong("mid") ?: 0L,
+            ownerName = owner?.optString("name").orEmpty(),
+            ownerFace = owner?.optString("face").orEmpty().https()
+        )
+    }
+
+    override suspend fun interactionState(video: VideoItem): InteractionState {
+        if (!credentials.isLoggedIn || video.bvid.isEmpty()) return InteractionState()
+        var liked = false
+        var coined = false
+        var multiply = 0
+        var faved = false
+        try {
+            liked = api.get(BiliEndpoints.ARCHIVE_HAS_LIKE, mapOf("bvid" to video.bvid)).optInt("data", 0) == 1
+        } catch (_: Exception) { }
+        try {
+            val data = api.get(BiliEndpoints.ARCHIVE_COINED, mapOf("bvid" to video.bvid)).optJSONObject("data")
+            multiply = data?.optInt("multiply", 0) ?: 0
+            coined = multiply > 0
+        } catch (_: Exception) { }
+        try {
+            val mediaId = defaultFavFolder()
+            if (mediaId > 0L && video.aid > 0L) {
+                val medias = api.get(
+                    BiliEndpoints.FAV_RESOURCES,
+                    mapOf("media_id" to mediaId.toString(), "pn" to "1", "ps" to "40", "platform" to "web")
+                ).optJSONObject("data")?.optJSONArray("medias")
+                if (medias != null) {
+                    faved = (0 until medias.length()).any {
+                        medias.optJSONObject(it)?.optLong("id") == video.aid
+                    }
+                }
+            }
+        } catch (_: Exception) { }
+        return InteractionState(liked, coined, multiply, faved)
+    }
+
+    override suspend fun coin(video: VideoItem, multiply: Int, alsoLike: Boolean): Boolean {
+        requireLogin()
+        api.postForm(BiliEndpoints.COIN_ADD, buildMap {
+            put("bvid", video.bvid)
+            put("multiply", multiply.coerceIn(1, 2).toString())
+            if (alsoLike) put("select_like", "1")
+            put("csrf", credentials.csrf())
+        })
+        return true
+    }
+
+    private suspend fun defaultFavFolder(): Long {
+        val mid = credentials.mid()
+        if (mid <= 0L) return 0L
+        val folders = api.get(BiliEndpoints.FAV_FOLDERS, mapOf("up_mid" to mid.toString()))
+            .optJSONObject("data")?.optJSONArray("list") ?: return 0L
+        return folders.optJSONObject(0)?.optLong("id") ?: 0L
+    }
+
+    private suspend fun archiveAid(video: VideoItem): Long =
+        if (video.aid > 0L) video.aid else view(video.bvid)?.optLong("aid") ?: 0L
+
+    override suspend fun favorite(video: VideoItem, add: Boolean): Boolean {
+        requireLogin()
+        val aid = archiveAid(video)
+        val mediaId = defaultFavFolder()
+        if (aid <= 0L || mediaId <= 0L) return false
+        api.postForm(BiliEndpoints.FAV_DEAL, mapOf(
+            "rid" to aid.toString(),
+            "type" to "2",
+            "add_media_ids" to if (add) mediaId.toString() else "",
+            "del_media_ids" to if (add) "" else mediaId.toString(),
+            "csrf" to credentials.csrf()
+        ))
+        return true
+    }
+
+    override suspend fun tripleAction(video: VideoItem): Boolean {
+        requireLogin()
+        // 依次调用三个公开写接口；已点赞 / 已投币时平台会返回业务错误，忽略后继续完成其余动作
+        try { like(video, true) } catch (_: Exception) { }
+        try { coin(video, 2, alsoLike = true) } catch (_: Exception) { }
+        try { favorite(video, true) } catch (_: Exception) { }
+        return true
+    }
+
+    override suspend fun addWatchLater(video: VideoItem): Boolean {
+        requireLogin()
+        api.postForm(BiliEndpoints.TOVIEW_ADD, mapOf("bvid" to video.bvid, "csrf" to credentials.csrf()))
+        return true
+    }
+
+    override suspend fun share(video: VideoItem): Boolean {
+        if (video.bvid.isEmpty()) return false
+        return try {
+            api.postForm(BiliEndpoints.SHARE_ADD, mapOf("bvid" to video.bvid, "csrf" to credentials.csrf()))
+            true
+        } catch (_: Exception) { false }
+    }
+
+    override suspend fun sendDanmaku(
+        video: VideoItem,
+        text: String,
+        progressMs: Long,
+        mode: Int,
+        color: Int,
+        fontSize: Int
+    ): Boolean {
+        requireLogin()
+        val cid = if (video.cid > 0L) video.cid else view(video.bvid)?.optLong("cid") ?: 0L
+        if (cid <= 0L || text.isBlank()) return false
+        api.postForm(BiliEndpoints.DM_POST, mapOf(
+            "type" to "1",
+            "oid" to cid.toString(),
+            "bvid" to video.bvid,
+            "msg" to text.trim().take(100),
+            "progress" to progressMs.coerceAtLeast(0L).toString(),
+            "color" to color.toString(),
+            "fontsize" to fontSize.toString(),
+            "mode" to mode.toString(),
+            "rnd" to (System.currentTimeMillis() / 1000L).toString(),
+            "csrf" to credentials.csrf()
+        ))
+        return true
+    }
+
+    override suspend fun related(video: VideoItem): List<VideoItem> {
+        if (video.bvid.isEmpty()) return emptyList()
+        val json = api.get(BiliEndpoints.ARCHIVE_RELATED, mapOf("bvid" to video.bvid))
+        val array = json.optJSONArray("data")
+            ?: json.optJSONObject("data")?.optJSONArray("list")
+            ?: return emptyList()
+        return parseList(array)
+    }
+
+    override suspend fun pageList(video: VideoItem): List<PagePart> {
+        if (video.bvid.isEmpty()) return emptyList()
+        val array = api.get(BiliEndpoints.PAGELIST, mapOf("bvid" to video.bvid))
+            .optJSONArray("data") ?: return emptyList()
+        return (0 until array.length()).mapNotNull { i ->
+            val p = array.optJSONObject(i) ?: return@mapNotNull null
+            PagePart(p.optLong("cid"), p.optInt("page", i + 1), p.optString("part"), p.optInt("duration"))
+        }
+    }
+
+    // ---------- M6 内容广度：排行榜 / 分区最新 / 每周必看 ----------
+
+    override suspend fun ranking(rid: Int, type: String): List<VideoItem> {
+        val json = api.get(BiliEndpoints.RANKING_V2, mapOf("rid" to rid.toString(), "type" to type))
+        val array = json.optJSONObject("data")?.optJSONArray("list") ?: json.optJSONArray("data")
+        return parseList(array)
+    }
+
+    override suspend fun region(rid: Int, page: Int, pageSize: Int): List<VideoItem> {
+        val json = api.get(BiliEndpoints.REGION_DYNAMIC, mapOf(
+            "rid" to rid.toString(), "pn" to page.toString(), "ps" to pageSize.toString()
+        ))
+        val data = json.optJSONObject("data")
+        val array = data?.optJSONArray("archives") ?: data?.optJSONArray("list") ?: json.optJSONArray("data")
+        return parseList(array)
+    }
+
+    override suspend fun weekly(number: Int): List<VideoItem> {
+        val params = if (number > 0) mapOf("number" to number.toString()) else emptyMap()
+        val json = api.get(BiliEndpoints.POPULAR_SERIES_ONE, params)
+        val data = json.optJSONObject("data")
+        val array = data?.optJSONArray("list") ?: json.optJSONArray("data")
+        return parseList(array)
+    }
+
+    override suspend fun reportHistory(video: VideoItem, progressSec: Long): Boolean {
+        if (!credentials.isLoggedIn) return false
+        val cid = if (video.cid > 0L) video.cid else view(video.bvid)?.optLong("cid") ?: 0L
+        val aid = archiveAid(video)
+        if (cid <= 0L || aid <= 0L) return false
+        return try {
+            api.postForm(BiliEndpoints.HISTORY_REPORT, mapOf(
+                "aid" to aid.toString(),
+                "cid" to cid.toString(),
+                "progress" to progressSec.toString(),
+                "csrf" to credentials.csrf()
+            ))
+            true
+        } catch (_: Exception) { false }
+    }
+
     // ---------- 临时刷流来源：搜索 / UP 主投稿 / 历史 / 稍后再看 / 收藏夹 ----------
 
     private var historyCursorMax: Long = 0L
@@ -582,8 +809,28 @@ class BiliFeedRepository(
             CustomFeedSpec.History -> history(page, pageSize)
             CustomFeedSpec.WatchLater -> watchLater(page, pageSize)
             CustomFeedSpec.Favorites -> favorites(page, pageSize)
+            is CustomFeedSpec.Related -> related(VideoItem(id = spec.bvid, bvid = spec.bvid))
+            is CustomFeedSpec.Discover -> discover(spec, page, pageSize)
+            // 本地观看记录由 UI 直接构造，不经过网络数据源
+            CustomFeedSpec.LocalHistory -> emptyList()
         }
     }
+
+    /** 发现页结果：排行榜与每周必看一次性返回，按页切片；分区最新按页请求。 */
+    private suspend fun discover(spec: CustomFeedSpec.Discover, page: Int, pageSize: Int): List<VideoItem> =
+        when (spec.kind) {
+            // 排行榜一次给全量，按页切片模拟连续刷流
+            "ranking" -> ranking(spec.rid).let { all ->
+                val from = (page - 1) * pageSize
+                if (from >= all.size) emptyList() else all.drop(from).take(pageSize)
+            }
+            "region" -> region(spec.rid, page, pageSize)
+            "weekly" -> weekly().let { all ->
+                val from = (page - 1) * pageSize
+                if (from >= all.size) emptyList() else all.drop(from).take(pageSize)
+            }
+            else -> emptyList()
+        }
 
     private suspend fun authorVideos(mid: Long, page: Int, pageSize: Int): List<VideoItem> {
         val params = mapOf(

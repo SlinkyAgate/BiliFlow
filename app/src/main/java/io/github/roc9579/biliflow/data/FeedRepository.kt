@@ -6,8 +6,11 @@ import io.github.roc9579.biliflow.data.model.CommentPage
 import io.github.roc9579.biliflow.data.model.CustomFeedSpec
 import io.github.roc9579.biliflow.data.model.DanmakuItem
 import io.github.roc9579.biliflow.data.model.HotSearchItem
+import io.github.roc9579.biliflow.data.model.InteractionState
+import io.github.roc9579.biliflow.data.model.PagePart
 import io.github.roc9579.biliflow.data.model.PlayStreams
 import io.github.roc9579.biliflow.data.model.SearchResult
+import io.github.roc9579.biliflow.data.model.VideoDetail
 import io.github.roc9579.biliflow.data.model.VideoItem
 
 /**
@@ -64,6 +67,51 @@ interface FeedRepository {
 
     /** 用 nav 校验登录态是否仍有效（过期检测）。 */
     suspend fun checkLogin(): Boolean = isLoggedIn
+
+    // ---------- M5 互动与详情 ----------
+    /** 视频详情（简介 / 统计 / 分 P / 发布时间 / 分区）。 */
+    suspend fun videoDetail(video: VideoItem): VideoDetail? = null
+
+    /** 当前账号对视频的点赞 / 投币 / 收藏状态；未登录时全部为 false。 */
+    suspend fun interactionState(video: VideoItem): InteractionState = InteractionState()
+
+    /** 投币：multiply 为 1 或 2；alsoLike 对应官方「同时点赞」。 */
+    suspend fun coin(video: VideoItem, multiply: Int = 1, alsoLike: Boolean = false): Boolean = false
+
+    /** 收藏 / 取消收藏到默认收藏夹。 */
+    suspend fun favorite(video: VideoItem, add: Boolean): Boolean = false
+
+    /** 一键三连（点赞 + 投 2 币 + 收藏），复用三个公开写接口，不做私有协议。 */
+    suspend fun tripleAction(video: VideoItem): Boolean = false
+
+    suspend fun addWatchLater(video: VideoItem): Boolean = false
+
+    /** 上报分享，使官方分享计数 +1（配合系统分享面板调用）。 */
+    suspend fun share(video: VideoItem): Boolean = false
+
+    /** 发送弹幕：progressMs 为出现时间，mode 1 滚动 / 4 底部 / 5 顶部。 */
+    suspend fun sendDanmaku(
+        video: VideoItem,
+        text: String,
+        progressMs: Long,
+        mode: Int = 1,
+        color: Int = 16777215,
+        fontSize: Int = 25
+    ): Boolean = false
+
+    /** 相关推荐（官方返回顺序）。 */
+    suspend fun related(video: VideoItem): List<VideoItem> = emptyList()
+
+    /** 分 P / 合集列表。 */
+    suspend fun pageList(video: VideoItem): List<PagePart> = emptyList()
+
+    // ---------- M6 内容广度 ----------
+    suspend fun ranking(rid: Int = 0, type: String = "all"): List<VideoItem> = emptyList()
+    suspend fun region(rid: Int, page: Int = 1, pageSize: Int = 20): List<VideoItem> = emptyList()
+    suspend fun weekly(number: Int = 0): List<VideoItem> = emptyList()
+
+    /** 上报观看进度（用于官方历史与续播）；失败静默忽略，不影响播放。 */
+    suspend fun reportHistory(video: VideoItem, progressSec: Long): Boolean = false
 
     val isLoggedIn: Boolean
 }
