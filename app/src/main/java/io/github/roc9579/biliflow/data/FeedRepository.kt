@@ -113,5 +113,8 @@ interface FeedRepository {
     /** 上报观看进度（用于官方历史与续播）；失败静默忽略，不影响播放。 */
     suspend fun reportHistory(video: VideoItem, progressSec: Long): Boolean = false
 
+    /** 「换一批」：把官方推荐流的翻页起点前移，下一页按官方顺序消费新一批内容。 */
+    suspend fun refreshFeed(): Boolean = false
+
     val isLoggedIn: Boolean
 }

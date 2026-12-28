@@ -2,6 +2,9 @@ package io.github.roc9579.biliflow.data
 
 import android.content.Context
 import androidx.compose.runtime.mutableIntStateOf
+import io.github.roc9579.biliflow.data.model.VideoItem
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * 本地偏好设置：只保存展示与播放偏好、搜索历史，不含任何账号凭据，不上传。
@@ -44,6 +47,45 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_PRELOAD, true)
         set(value) { prefs.edit().putBoolean(KEY_PRELOAD, value).apply(); bump() }
 
+    /** 仅在 WiFi 下预加载（避免消耗移动数据）。 */
+    var wifiOnlyPreload: Boolean
+        get() = prefs.getBoolean(KEY_WIFI_ONLY_PRELOAD, false)
+        set(value) { prefs.edit().putBoolean(KEY_WIFI_ONLY_PRELOAD, value).apply(); bump() }
+
+    /** 默认启动来源：RECOMMEND / TRENDING / FOLLOWING。 */
+    var defaultSource: String
+        get() = prefs.getString(KEY_DEFAULT_SOURCE, "RECOMMEND") ?: "RECOMMEND"
+        set(value) { prefs.edit().putString(KEY_DEFAULT_SOURCE, value).apply(); bump() }
+
+    /** 记住上次倍速并在下次启动恢复。 */
+    var rememberSpeed: Boolean
+        get() = prefs.getBoolean(KEY_REMEMBER_SPEED, false)
+        set(value) { prefs.edit().putBoolean(KEY_REMEMBER_SPEED, value).apply(); bump() }
+
+    var lastSpeed: Float
+        get() = prefs.getFloat(KEY_LAST_SPEED, 1f)
+        set(value) { prefs.edit().putFloat(KEY_LAST_SPEED, value).apply(); bump() }
+
+    /** 定时关闭（分钟）：0 关闭 / 15 / 30 / 60。 */
+    var sleepTimerMinutes: Int
+        get() = prefs.getInt(KEY_SLEEP_TIMER, 0)
+        set(value) { prefs.edit().putInt(KEY_SLEEP_TIMER, value).apply(); bump() }
+
+    /** 弹幕屏蔽等级：0 不屏蔽 / 1 屏蔽固定弹幕 / 2 屏蔽固定与彩色弹幕。 */
+    var danmakuBlockLevel: Int
+        get() = prefs.getInt(KEY_DM_BLOCK_LEVEL, 0)
+        set(value) { prefs.edit().putInt(KEY_DM_BLOCK_LEVEL, value.coerceIn(0, 2)).apply(); bump() }
+
+    /** 弹幕屏蔽词，逗号分隔。 */
+    var danmakuBlockWords: String
+        get() = prefs.getString(KEY_DM_BLOCK_WORDS, "") ?: ""
+        set(value) { prefs.edit().putString(KEY_DM_BLOCK_WORDS, value).apply(); bump() }
+
+    fun blockWords(): List<String> = danmakuBlockWords
+        .split(',', '，', '\n')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+
     /** 本地观看进度：以 bvid 为键保存上次播放位置（毫秒），最多保留最近 200 条。 */
     fun savedProgress(bvid: String): Long {
         if (bvid.isBlank()) return 0L
@@ -54,6 +96,49 @@ class SettingsStore(context: Context) {
         if (bvid.isBlank()) return
         val next = (listOf(bvid to positionMs) + progressEntries().filter { it.first != bvid }).take(200)
         prefs.edit().putString(KEY_PROGRESS, next.joinToString("|") { "${it.first}:${it.second}" }).apply()
+    }
+
+    /** 记住看过的视频元数据（最近 60 条），供「本地观看记录」离线刷流使用。 */
+    fun rememberWatched(video: VideoItem) {
+        if (video.bvid.isEmpty()) return
+        val old = try { JSONArray(prefs.getString(KEY_WATCHED, "[]") ?: "[]") } catch (e: Exception) { JSONArray() }
+        val next = JSONArray()
+        next.put(video.toWatchedJson())
+        for (i in 0 until old.length()) {
+            val obj = old.optJSONObject(i) ?: continue
+            if (obj.optString("bvid") == video.bvid) continue
+            next.put(obj)
+            if (next.length() >= 60) break
+        }
+        prefs.edit().putString(KEY_WATCHED, next.toString()).apply()
+    }
+
+    fun watchedVideos(): List<VideoItem> {
+        val arr = try { JSONArray(prefs.getString(KEY_WATCHED, "[]") ?: "[]") } catch (e: Exception) { return emptyList() }
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            VideoItem(
+                id = o.optString("bvid"),
+                bvid = o.optString("bvid"),
+                title = o.optString("title"),
+                author = o.optString("author"),
+                authorAvatar = o.optString("face"),
+                authorMid = o.optLong("mid"),
+                coverUrl = o.optString("pic"),
+                likeCount = o.optInt("like"),
+                commentCount = o.optInt("reply"),
+                durationSec = o.optInt("duration"),
+                aid = o.optLong("aid"),
+                cid = o.optLong("cid")
+            )
+        }
+    }
+
+    private fun VideoItem.toWatchedJson(): JSONObject = JSONObject().apply {
+        put("bvid", bvid); put("title", title); put("author", author)
+        put("face", authorAvatar); put("mid", authorMid); put("pic", coverUrl)
+        put("like", likeCount); put("reply", commentCount); put("duration", durationSec)
+        put("aid", aid); put("cid", cid)
     }
 
     /** 本地观看记录（按最近观看排序），供「本地观看记录」刷流使用。 */
@@ -96,6 +181,14 @@ class SettingsStore(context: Context) {
         const val KEY_DANMAKU_LINES = "danmaku_lines"
         const val KEY_SEARCH_HISTORY = "search_history"
         const val KEY_PRELOAD = "preload_enabled"
+        const val KEY_WIFI_ONLY_PRELOAD = "wifi_only_preload"
+        const val KEY_DEFAULT_SOURCE = "default_source"
+        const val KEY_REMEMBER_SPEED = "remember_speed"
+        const val KEY_LAST_SPEED = "last_speed"
+        const val KEY_SLEEP_TIMER = "sleep_timer"
+        const val KEY_DM_BLOCK_LEVEL = "dm_block_level"
+        const val KEY_DM_BLOCK_WORDS = "dm_block_words"
+        const val KEY_WATCHED = "watched_videos"
         const val KEY_PROGRESS = "watch_progress"
         const val SEP = "\u0001"
     }

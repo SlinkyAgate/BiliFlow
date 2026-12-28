@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MonetizationOn
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
@@ -83,7 +84,8 @@ fun QuickActionPanel(
     onOpenDetail: () -> Unit,
     onOpenRelated: () -> Unit,
     onSendDanmaku: () -> Unit,
-    onNotInterested: () -> Unit
+    onNotInterested: () -> Unit,
+    onRefreshFeed: () -> Unit
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -140,6 +142,7 @@ fun QuickActionPanel(
         add(ActionItem(Icons.Filled.Info, "视频详情") { onOpenDetail() })
         add(ActionItem(Icons.Filled.Explore, "相关推荐") { onOpenRelated() })
         add(ActionItem(Icons.Filled.Block, "不感兴趣") { onNotInterested() })
+        add(ActionItem(Icons.Filled.Refresh, "换一批") { onRefreshFeed() })
     }
 
     ModalBottomSheet(

@@ -1,5 +1,8 @@
 package io.github.roc9579.biliflow.ui.feed
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -119,11 +122,22 @@ fun FeedScreen(
     pipMode: Boolean = false
 ) {
     val context = LocalContext.current
+    fun onWifi(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) } ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }
     val playbackState by controller.state.collectAsState()
     val progress by controller.progress.collectAsState()
     val videoSize by controller.videoSize.collectAsState()
 
-    var source by remember { mutableStateOf(FeedSource.RECOMMEND) }
+    var source by remember {
+        mutableStateOf(
+            runCatching { FeedSource.valueOf(settings.defaultSource) }
+                .getOrDefault(FeedSource.RECOMMEND)
+        )
+    }
     val fallbackRepository = remember { SampleFeedRepository() }
     // 默认真实数据源；接口不可用 / 风控拦截时降级到离线示例，交互链路始终可用
     var activeRepository by remember { mutableStateOf<FeedRepository>(repository) }
@@ -175,7 +189,13 @@ fun FeedScreen(
         if (isLoading) return
         isLoading = true
         try {
-            val list = (customFeed?.let { activeRepository.feedCustom(it, page) }
+            val list = if (customFeed == CustomFeedSpec.LocalHistory) {
+                // 本地观看记录完全离线：从本机缓存的最近观看元数据按页切片
+                settings.watchedVideos().let { all ->
+                    val from = (page - 1) * 20
+                    if (from >= all.size) emptyList() else all.drop(from).take(20)
+                }
+            } else (customFeed?.let { activeRepository.feedCustom(it, page) }
                 ?: activeRepository.feed(source, page)).filter { it.id !in dislikedIds }
             if (reset) {
                 feedItems = list
@@ -216,7 +236,9 @@ fun FeedScreen(
         }
     }
 
-    var playbackSpeed by remember { mutableFloatStateOf(1f) }
+    var playbackSpeed by remember {
+        mutableFloatStateOf(if (settings.rememberSpeed) settings.lastSpeed else 1f)
+    }
     var speedBeforeLongPress by remember { mutableFloatStateOf(1f) }
     var speedLocked by remember { mutableStateOf(false) }
     // 本次长按是否处于「解除锁定、恢复 1 倍速」模式（供 onLongPressEnd 判定）
@@ -304,6 +326,7 @@ fun FeedScreen(
         danmakuItems = emptyList()
         partCid = 0L
         val v = currentVideo
+        if (v != null && v.bvid.isNotEmpty()) settings.rememberWatched(v)
         pageParts = if (v != null && v.bvid.isNotEmpty()) {
             try { activeRepository.pageList(v) } catch (e: Exception) { emptyList() }
         } else emptyList()
@@ -320,30 +343,40 @@ fun FeedScreen(
             )
             return@LaunchedEffect
         }
-        try {
-            // 命中预加载缓存时直接起播，减少切页黑屏 / 缓冲（抖音式无缝观感）
-            val streams = prefetchCache[video.id]
-                ?: activeRepository.resolvePlayback(video, settings.defaultQuality)
-            if (streams != null) {
-                qualityOptions = streams.qualities
-                currentQn = streams.currentQn
-                // 本地观看进度续播：只在 5s 之后、且未超过 90% 时长时恢复
-                val saved = settings.savedProgress(video.bvid)
-                val resumeMs = if (partCid > 0L) 0L else saved.takeIf {
-                    it > 5_000L && (video.durationSec <= 0 || it < video.durationSec * 900L)
-                } ?: 0L
-                controller.loadStreams(
-                    streams,
-                    speed = playbackSpeed,
-                    startPositionMs = resumeMs,
-                    title = video.title,
-                    author = "@${video.author}"
-                )
-            } else {
-                notice = "无法获取该视频的播放地址"
+        // 命中预加载缓存时直接起播；失败自动重试一次（缓存 URL 可能已过期），减少黑屏
+        var streams: PlayStreams? = null
+        var lastError: Exception? = null
+        repeat(2) { attempt ->
+            if (streams != null) return@repeat
+            try {
+                streams = prefetchCache[video.id]
+                    ?: activeRepository.resolvePlayback(video, settings.defaultQuality)
+            } catch (e: Exception) {
+                lastError = e
             }
-        } catch (e: Exception) {
-            notice = e.message ?: "播放地址解析失败"
+            if (streams == null && attempt == 0) {
+                prefetchCache = prefetchCache - video.id
+                kotlinx.coroutines.delay(1_200L)
+            }
+        }
+        val resolved = streams
+        if (resolved != null) {
+            qualityOptions = resolved.qualities
+            currentQn = resolved.currentQn
+            // 本地观看进度续播：只在 5s 之后、且未超过 90% 时长时恢复
+            val saved = settings.savedProgress(video.bvid)
+            val resumeMs = if (partCid > 0L) 0L else saved.takeIf {
+                it > 5_000L && (video.durationSec <= 0 || it < video.durationSec * 900L)
+            } ?: 0L
+            controller.loadStreams(
+                resolved,
+                speed = playbackSpeed,
+                startPositionMs = resumeMs,
+                title = video.title,
+                author = "@${video.author}"
+            )
+        } else {
+            notice = lastError?.message ?: "无法获取该视频的播放地址"
         }
     }
 
@@ -432,6 +465,7 @@ fun FeedScreen(
     // M6 预加载：提前解析下一条视频的公开播放地址并缓存，切页时直接起播
     LaunchedEffect(currentPage, feedItems, settings.revision, activeRepository) {
         if (!settings.preloadEnabled) return@LaunchedEffect
+        if (settings.wifiOnlyPreload && !onWifi()) return@LaunchedEffect
         val next = feedItems.getOrNull(currentPage + 1) ?: return@LaunchedEffect
         if (next.localResId != null || next.bvid.isEmpty() || prefetchCache.containsKey(next.id)) return@LaunchedEffect
         try {
@@ -459,6 +493,16 @@ fun FeedScreen(
 
     LaunchedEffect(playbackSpeed) {
         controller.setSpeed(playbackSpeed)
+        if (settings.rememberSpeed) settings.lastSpeed = playbackSpeed
+    }
+
+    // 定时关闭：到点后暂停播放并给出提示，不影响视频流本身
+    LaunchedEffect(settings.sleepTimerMinutes) {
+        val minutes = settings.sleepTimerMinutes
+        if (minutes <= 0) return@LaunchedEffect
+        kotlinx.coroutines.delay(minutes * 60_000L)
+        controller.player.pause()
+        notice = "定时关闭已到点，播放已暂停"
     }
 
     // 只读公开弹幕列表：按当前视频加载，接口异常时静默降级为空（不影响刷流）
@@ -663,6 +707,8 @@ fun FeedScreen(
                                 enabled = danmakuEnabled,
                                 lanes = settings.danmakuLines,
                                 opacity = settings.danmakuOpacity,
+                                blockLevel = settings.danmakuBlockLevel,
+                                blockWords = remember(settings.revision) { settings.blockWords() },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -1065,10 +1111,15 @@ fun FeedScreen(
                             }
                         }
                         is PlaybackState.Error -> Text(
-                            text = "播放失败：${(playbackState as PlaybackState.Error).message}",
+                            text = "播放失败：${(playbackState as PlaybackState.Error).message}（点击重试）",
                             color = MaterialTheme.colorScheme.error,
                             fontSize = 12.sp,
-                            modifier = Modifier.align(Alignment.Center)
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { switchQuality(qualityQn) }
                         )
                         else -> Unit
                     }
@@ -1203,7 +1254,7 @@ fun FeedScreen(
 
 
         Text(
-            text = if (activeRepository === fallbackRepository) "M6 · 离线示例" else "M6 · 实时内容",
+            text = if (activeRepository === fallbackRepository) "M7 · 离线示例" else "M7 · 实时内容",
             color = BiliFlowTokens.TextMuted,
             fontSize = 10.sp,
             modifier = Modifier
@@ -1360,6 +1411,13 @@ fun FeedScreen(
                     dislikedIds = dislikedIds + video.id
                     feedItems = feedItems.filter { it.id != video.id }
                     notice = "已减少此类内容推荐"
+                },
+                onRefreshFeed = {
+                    scope.launch {
+                        activeRepository.refreshFeed()
+                        loadPage(1, reset = true)
+                        notice = "已换一批内容"
+                    }
                 }
             )
         }

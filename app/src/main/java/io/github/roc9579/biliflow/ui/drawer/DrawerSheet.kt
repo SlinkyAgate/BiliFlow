@@ -34,7 +34,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -247,6 +249,14 @@ private fun MenuPage(
         onDismiss()
         onSelectCustomFeed(CustomFeedSpec.Favorites)
     }
+    DrawerItem(
+        icon = Icons.Filled.History,
+        title = "本地观看记录",
+        subtitle = "本机缓存的最近观看，离线可刷"
+    ) {
+        onDismiss()
+        onSelectCustomFeed(CustomFeedSpec.LocalHistory)
+    }
 
     Spacer(Modifier.height(12.dp))
     HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
@@ -417,6 +427,73 @@ private fun SettingsPage(
             valueRange = 0.4f..1f
         )
 
+        HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 12.dp))
+        Text("默认启动来源", color = BiliFlowTokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text("下次打开应用时进入的刷流来源", color = BiliFlowTokens.TextMuted, fontSize = 10.sp)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("RECOMMEND" to "推荐", "TRENDING" to "热门", "FOLLOWING" to "关注").forEach { (value, label) ->
+                SettingChip(label, settings.defaultSource == value) { settings.defaultSource = value; onChanged() }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        SettingSwitchRow(
+            title = "记住倍速",
+            subtitle = "下次启动恢复上次使用的播放倍速",
+            checked = settings.rememberSpeed
+        ) {
+            settings.rememberSpeed = it
+            onChanged()
+        }
+        Spacer(Modifier.height(10.dp))
+        SettingSwitchRow(
+            title = "仅 WiFi 预加载",
+            subtitle = "移动网络下不提前解析下一条播放地址",
+            checked = settings.wifiOnlyPreload
+        ) {
+            settings.wifiOnlyPreload = it
+            onChanged()
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Text("定时关闭", color = BiliFlowTokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text("到点后自动暂停播放", color = BiliFlowTokens.TextMuted, fontSize = 10.sp)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(0 to "关闭", 15 to "15分钟", 30 to "30分钟", 60 to "60分钟").forEach { (value, label) ->
+                SettingChip(label, settings.sleepTimerMinutes == value) {
+                    settings.sleepTimerMinutes = value
+                    onChanged()
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Text("弹幕屏蔽", color = BiliFlowTokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text("屏蔽等级按弹幕类型 / 颜色过滤，屏蔽词支持逗号分隔", color = BiliFlowTokens.TextMuted, fontSize = 10.sp)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(0 to "不屏蔽", 1 to "屏蔽固定", 2 to "屏蔽彩色").forEach { (value, label) ->
+                SettingChip(label, settings.danmakuBlockLevel == value) {
+                    settings.danmakuBlockLevel = value
+                    onChanged()
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = settings.danmakuBlockWords,
+            onValueChange = { settings.danmakuBlockWords = it; onChanged() },
+            placeholder = { Text("屏蔽词，用逗号分隔", color = BiliFlowTokens.TextMuted, fontSize = 12.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            colors = TextFieldDefaults.colors(
+                focusedTextColor = BiliFlowTokens.TextPrimary,
+                unfocusedTextColor = BiliFlowTokens.TextPrimary
+            )
+        )
+
         Spacer(Modifier.height(12.dp))
         Text(
             "偏好设置仅保存在本机，不包含账号凭据。",
@@ -424,6 +501,27 @@ private fun SettingsPage(
             fontSize = 10.sp
         )
     }
+}
+
+/** 设置页通用小胶囊：用于默认来源 / 定时关闭 / 弹幕屏蔽等级等离散选项。 */
+@Composable
+private fun SettingChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Text(
+        text = label,
+        color = if (selected) BiliFlowTokens.TextPrimary else BiliFlowTokens.TextMuted,
+        fontSize = 11.sp,
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (selected) BiliFlowTokens.BiliPink.copy(alpha = 0.30f)
+                else Color.White.copy(alpha = 0.06f)
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onClick() }
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    )
 }
 
 @Composable
@@ -446,7 +544,7 @@ private fun SettingSwitchRow(
 private fun AboutPage(onBack: () -> Unit) {
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         SubPageHeader("关于 BiliFlow", onBack)
-        Text("版本 0.5.0 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
+        Text("版本 0.6.0 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
         Spacer(Modifier.height(12.dp))
         AboutBlock(
             "非官方声明",

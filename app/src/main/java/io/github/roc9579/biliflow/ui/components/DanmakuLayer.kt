@@ -56,6 +56,8 @@ fun DanmakuLayer(
     enabled: Boolean,
     lanes: Int = 0,
     opacity: Float = 0.9f,
+    blockLevel: Int = 0,
+    blockWords: List<String> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     if (!enabled || items.isEmpty()) return
@@ -89,8 +91,8 @@ fun DanmakuLayer(
         val topPaddingPx = if (lanes > 0) 0f else with(density) { 8.dp.toPx() }
         val bottomPaddingPx = if (lanes > 0) 0f else with(density) { 10.dp.toPx() }
         val laneCount = if (lanes > 0) lanes else ((heightPx * 0.62f) / laneHeightPx).toInt().coerceIn(1, 12)
-        val prepared = remember(items, widthPx, heightPx, laneCount) {
-            prepare(items, widthPx, laneCount, laneHeightPx, textMeasurer, density)
+        val prepared = remember(items, widthPx, heightPx, laneCount, blockLevel, blockWords) {
+            prepare(items, widthPx, laneCount, laneHeightPx, textMeasurer, density, blockLevel, blockWords)
         }
         Canvas(
             modifier = Modifier
@@ -173,13 +175,22 @@ private fun prepare(
     laneCount: Int,
     laneHeightPx: Float,
     textMeasurer: TextMeasurer,
-    density: Density
+    density: Density,
+    blockLevel: Int,
+    blockWords: List<String>
 ): List<PreparedDanmaku> {
-    val rollFree = FloatArray(laneCount)
-    val fixedFree = FloatArray(laneCount)
+    // 按时间排序后再贪心分配轨道；屏蔽等级与屏蔽词在此一次性过滤，绘制阶段不再判断
+    val visible = items.sortedBy { it.timeSec }.filter { item ->
+        val blockedType = blockLevel >= 1 && item.mode != 1
+        val blockedColor = blockLevel >= 2 && (item.color and 0xFFFFFF) != 0xFFFFFF
+        val blockedWord = blockWords.any { word -> item.text.contains(word, ignoreCase = true) }
+        !blockedType && !blockedColor && !blockedWord
+    }
+    // 滚动与固定弹幕共用同一套轨道占用表：同一时刻一条轨道只放一条，避免文字叠在一起
+    val free = FloatArray(laneCount)
     val gapPx = with(density) { 24.dp.toPx() }
-    val result = ArrayList<PreparedDanmaku>(items.size)
-    for (item in items) {
+    val result = ArrayList<PreparedDanmaku>(visible.size)
+    for (item in visible) {
         val fontSizeSp = (item.fontSize / 25f * 15f).coerceIn(10f, 24f).sp
         val argb = 0xFF000000.toInt() or (item.color and 0xFFFFFF)
         val style = TextStyle(
@@ -191,7 +202,6 @@ private fun prepare(
         val width = layout.size.width.toFloat()
         if (width <= 0f) continue
         val duration = if (item.mode == 1) 8f else 4f
-        val free = if (item.mode == 1) rollFree else fixedFree
         var lane = -1
         for (i in 0 until laneCount) {
             if (free[i] <= item.timeSec) {

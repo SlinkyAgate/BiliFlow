@@ -59,13 +59,17 @@ class BiliFeedRepository(
         return parseList(json.optJSONObject("data")?.optJSONArray("list"))
     }
 
+    /** 推荐流的翻页起点偏移，「换一批」时前移，让官方接着返回新一批内容。 */
+    private var recommendSeed = 0
+
     private suspend fun recommend(page: Int, pageSize: Int): List<VideoItem> {
+        val idx = page * pageSize + recommendSeed
         val params = mapOf(
             "ps" to pageSize.toString(),
             "fresh_type" to "4",
             "feed_version" to "V8",
-            "fresh_idx" to (page * pageSize).toString(),
-            "fresh_idx_1h" to (page * pageSize).toString()
+            "fresh_idx" to idx.toString(),
+            "fresh_idx_1h" to idx.toString()
         )
         val json = api.getSigned(BiliEndpoints.RCMD, signer.signQuery(params))
         return parseList(json.optJSONObject("data")?.optJSONArray("item"))
@@ -779,6 +783,13 @@ class BiliFeedRepository(
         val data = json.optJSONObject("data")
         val array = data?.optJSONArray("list") ?: json.optJSONArray("data")
         return parseList(array)
+    }
+
+    override suspend fun refreshFeed(): Boolean {
+        recommendSeed += 60
+        followingOffset = null
+        followingHasMore = true
+        return true
     }
 
     override suspend fun reportHistory(video: VideoItem, progressSec: Long): Boolean {
