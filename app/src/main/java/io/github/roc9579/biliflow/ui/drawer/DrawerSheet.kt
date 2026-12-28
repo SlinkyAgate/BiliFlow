@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
@@ -72,6 +73,7 @@ fun DrawerSheet(
     settings: SettingsStore,
     onDismiss: () -> Unit,
     onOpenAccount: () -> Unit,
+    onOpenDiscover: () -> Unit,
     onSelectSource: (FeedSource) -> Unit,
     onSelectCustomFeed: (CustomFeedSpec) -> Unit,
     onSettingsChanged: () -> Unit
@@ -113,6 +115,10 @@ fun DrawerSheet(
                     loggedIn = loggedIn,
                     onDismiss = onDismiss,
                     onOpenAccount = onOpenAccount,
+                    onOpenDiscover = {
+                        onDismiss()
+                        onOpenDiscover()
+                    },
                     onSelectSource = onSelectSource,
                     onSelectCustomFeed = onSelectCustomFeed,
                     onOpenSettings = { page = DrawerPage.Settings },
@@ -135,6 +141,7 @@ private fun MenuPage(
     loggedIn: Boolean,
     onDismiss: () -> Unit,
     onOpenAccount: () -> Unit,
+    onOpenDiscover: () -> Unit,
     onSelectSource: (FeedSource) -> Unit,
     onSelectCustomFeed: (CustomFeedSpec) -> Unit,
     onOpenSettings: () -> Unit,
@@ -201,6 +208,13 @@ private fun MenuPage(
     Spacer(Modifier.height(16.dp))
     Text("内容", color = BiliFlowTokens.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     Spacer(Modifier.height(6.dp))
+    DrawerItem(
+        icon = Icons.Filled.Explore,
+        title = "发现",
+        subtitle = "分区排行榜 / 分区最新 / 每周必看"
+    ) {
+        onOpenDiscover()
+    }
     DrawerItem(
         icon = Icons.Filled.Star,
         title = "我的关注",
@@ -315,10 +329,19 @@ private fun SettingsPage(
 
         SettingSwitchRow(
             title = "自动连播",
-            subtitle = "当前视频播完后自动切到下一条",
+            subtitle = "当前视频播完后自动切到下一条 / 下一 P",
             checked = settings.autoPlayNext
         ) {
             settings.autoPlayNext = it
+            onChanged()
+        }
+        Spacer(Modifier.height(10.dp))
+        SettingSwitchRow(
+            title = "预加载下一条",
+            subtitle = "提前解析下一条播放地址，切页更顺畅",
+            checked = settings.preloadEnabled
+        ) {
+            settings.preloadEnabled = it
             onChanged()
         }
 
@@ -423,7 +446,7 @@ private fun SettingSwitchRow(
 private fun AboutPage(onBack: () -> Unit) {
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         SubPageHeader("关于 BiliFlow", onBack)
-        Text("版本 0.3.0-m3 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
+        Text("版本 0.5.0 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
         Spacer(Modifier.height(12.dp))
         AboutBlock(
             "非官方声明",

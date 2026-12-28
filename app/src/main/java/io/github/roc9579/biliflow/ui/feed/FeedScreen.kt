@@ -84,6 +84,7 @@ import io.github.roc9579.biliflow.data.model.CustomFeedSpec
 import io.github.roc9579.biliflow.data.model.DanmakuItem
 import io.github.roc9579.biliflow.data.model.InteractionState
 import io.github.roc9579.biliflow.data.model.PagePart
+import io.github.roc9579.biliflow.data.model.PlayStreams
 import io.github.roc9579.biliflow.data.model.QualityOption
 import io.github.roc9579.biliflow.data.model.VideoItem
 import io.github.roc9579.biliflow.player.PlaybackProgress
@@ -96,6 +97,7 @@ import io.github.roc9579.biliflow.ui.components.rememberGlassRefractionEffect
 import io.github.roc9579.biliflow.ui.components.VideoProgressBar
 import io.github.roc9579.biliflow.ui.account.AccountSheet
 import io.github.roc9579.biliflow.ui.account.AuthorSheet
+import io.github.roc9579.biliflow.ui.discover.DiscoverScreen
 import io.github.roc9579.biliflow.ui.drawer.DrawerSheet
 import io.github.roc9579.biliflow.ui.search.SearchScreen
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
@@ -139,7 +141,11 @@ fun FeedScreen(
     var showSearch by remember { mutableStateOf(false) }
     var showQuickActions by remember { mutableStateOf(false) }
     var showDetail by remember { mutableStateOf(false) }
+    var showDiscover by remember { mutableStateOf(false) }
     var showAuthorSheet by remember { mutableStateOf<AuthorTarget?>(null) }
+    // M6：下一条播放地址预解析缓存、分 P 选集与当前分 P 序号
+    var prefetchCache by remember { mutableStateOf(emptyMap<String, PlayStreams>()) }
+    var pageParts by remember { mutableStateOf(emptyList<PagePart>()) }
     // M5 互动状态：登录态下从官方接口拉取，写操作后乐观更新，切视频时重置
     var interaction by remember { mutableStateOf(InteractionState()) }
     var coinedIds by remember { mutableStateOf(emptySet<String>()) }
@@ -256,8 +262,16 @@ fun FeedScreen(
             }
         }
     }
-    LaunchedEffect(playbackState, autoPlayNext, currentPage, feedItems.size, pipMode) {
+    LaunchedEffect(playbackState, autoPlayNext, currentPage, feedItems.size, pipMode, pageParts.size, partCid) {
         if (playbackState is PlaybackState.Ended && autoPlayNext && !pipMode) {
+            // 分 P 优先：同一 BV 播完当前 P 后自动切下一 P，而不是滑到下一条视频
+            val partIndex = if (partCid > 0L) pageParts.indexOfFirst { it.cid == partCid } else 0
+            if (pageParts.size > 1 && partIndex in 0 until pageParts.size - 1) {
+                val next = pageParts[partIndex + 1]
+                partCid = next.cid
+                notice = "自动播放 P${next.page} · ${next.part}"
+                return@LaunchedEffect
+            }
             if (currentPage + 1 >= feedItems.size && !isLoading) loadPage(loadedPage + 1, reset = false)
             if (currentPage + 1 < feedItems.size) pagerState.animateScrollToPage(currentPage + 1)
         }
@@ -289,6 +303,10 @@ fun FeedScreen(
         showQualityPicker = false
         danmakuItems = emptyList()
         partCid = 0L
+        val v = currentVideo
+        pageParts = if (v != null && v.bvid.isNotEmpty()) {
+            try { activeRepository.pageList(v) } catch (e: Exception) { emptyList() }
+        } else emptyList()
     }
 
     // 切到新视频或切换分 P 时解析播放地址；示例源仍走内置资源，真实源用 DASH 合并播放
@@ -303,13 +321,21 @@ fun FeedScreen(
             return@LaunchedEffect
         }
         try {
-            val streams = activeRepository.resolvePlayback(video, settings.defaultQuality)
+            // 命中预加载缓存时直接起播，减少切页黑屏 / 缓冲（抖音式无缝观感）
+            val streams = prefetchCache[video.id]
+                ?: activeRepository.resolvePlayback(video, settings.defaultQuality)
             if (streams != null) {
                 qualityOptions = streams.qualities
                 currentQn = streams.currentQn
+                // 本地观看进度续播：只在 5s 之后、且未超过 90% 时长时恢复
+                val saved = settings.savedProgress(video.bvid)
+                val resumeMs = if (partCid > 0L) 0L else saved.takeIf {
+                    it > 5_000L && (video.durationSec <= 0 || it < video.durationSec * 900L)
+                } ?: 0L
                 controller.loadStreams(
                     streams,
                     speed = playbackSpeed,
+                    startPositionMs = resumeMs,
                     title = video.title,
                     author = "@${video.author}"
                 )
@@ -400,6 +426,34 @@ fun FeedScreen(
                 interaction = interaction.copy(liked = !nextLiked)
                 notice = e.message ?: "点赞失败"
             }
+        }
+    }
+
+    // M6 预加载：提前解析下一条视频的公开播放地址并缓存，切页时直接起播
+    LaunchedEffect(currentPage, feedItems, settings.revision, activeRepository) {
+        if (!settings.preloadEnabled) return@LaunchedEffect
+        val next = feedItems.getOrNull(currentPage + 1) ?: return@LaunchedEffect
+        if (next.localResId != null || next.bvid.isEmpty() || prefetchCache.containsKey(next.id)) return@LaunchedEffect
+        try {
+            val streams = activeRepository.resolvePlayback(next, settings.defaultQuality)
+            if (streams != null) {
+                prefetchCache = (prefetchCache + (next.id to streams))
+                    .toList().takeLast(8).toMap()
+            }
+        } catch (e: Exception) {
+            // 预加载失败静默忽略，正式切页时仍会重新解析
+        }
+    }
+
+    // M6 观看进度：每 10s 存一次本地续播位置，并在登录态下上报官方历史
+    LaunchedEffect(currentVideo?.id) {
+        while (true) {
+            kotlinx.coroutines.delay(10_000L)
+            val video = currentVideo ?: break
+            val positionMs = controller.player.currentPosition
+            if (positionMs <= 0L) continue
+            settings.saveProgress(video.bvid, positionMs)
+            try { activeRepository.reportHistory(video, positionMs / 1000L) } catch (e: Exception) { }
         }
     }
 
@@ -957,6 +1011,24 @@ fun FeedScreen(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                                 )
                             }
+                            // 多 P 视频显示选集入口，点击进详情页选集；播完当前 P 自动接下一 P
+                            if (pageParts.size > 1) {
+                                val partIndex = (if (partCid > 0L) pageParts.indexOfFirst { it.cid == partCid } else 0)
+                                    .coerceAtLeast(0) + 1
+                                LiquidGlassSurface(
+                                    shape = RoundedCornerShape(BiliFlowTokens.Capsule),
+                                    onClick = { showDetail = true },
+                                    highlighted = partCid > 0L
+                                ) {
+                                    Text(
+                                        text = "选集 $partIndex/${pageParts.size}",
+                                        color = if (partCid > 0L) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -1131,7 +1203,7 @@ fun FeedScreen(
 
 
         Text(
-            text = if (activeRepository === fallbackRepository) "M5 · 离线示例" else "M5 · 实时内容",
+            text = if (activeRepository === fallbackRepository) "M6 · 离线示例" else "M6 · 实时内容",
             color = BiliFlowTokens.TextMuted,
             fontSize = 10.sp,
             modifier = Modifier
@@ -1352,6 +1424,20 @@ fun FeedScreen(
             )
         }
 
+        // 11a-2. 发现页：分区排行榜 / 分区最新 / 每周必看，点卡片把整组结果接入刷流
+        if (showDiscover) {
+            DiscoverScreen(
+                repository = activeRepository,
+                onDismiss = { showDiscover = false },
+                onOpenFeed = { spec, videoId ->
+                    pendingScrollVideoId = videoId
+                    customFeed = spec
+                    showDiscover = false
+                },
+                onNotice = { notice = it }
+            )
+        }
+
         // 11b. 左侧抽屉：右缘手势或左上菜单唤出，账号卡 / 个人内容 / 设置 / 关于
         if (showDrawer) {
             DrawerSheet(
@@ -1363,6 +1449,7 @@ fun FeedScreen(
                     showDrawer = false
                     showAccountSheet = true
                 },
+                onOpenDiscover = { showDiscover = true },
                 onSelectSource = { selected ->
                     customFeed = null
                     source = selected
