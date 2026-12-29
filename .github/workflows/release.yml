@@ -59,7 +59,9 @@ jobs:
           echo "BILIFLOW_KEY_PASSWORD=biliflow-ci" >> "$GITHUB_ENV"
 
       - name: Build release APK and run unit tests
-        run: ./gradlew assembleRelease testDebugUnitTest --no-daemon
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease testDebugUnitTest --no-daemon
 
       - name: Prepare release artifact
         id: artifact
