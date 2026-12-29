@@ -46,6 +46,8 @@ fun LiquidGlassSurface(
     shape: RoundedCornerShape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
     tint: Color = BiliFlowTokens.Surface,
     highlighted: Boolean = false,
+    // 选中高光的色彩：默认浅粉，顶栏来源胶囊传白色以与浅粉强调色区分
+    accent: Color = BiliFlowTokens.BiliPink,
     // 不透明玻璃：弹层专用，避免背后的文案透过玻璃与弹层文字重叠
     opaque: Boolean = false,
     contentPadding: Dp = 0.dp,
@@ -53,7 +55,7 @@ fun LiquidGlassSurface(
     content: @Composable BoxScope.() -> Unit
 ) {
     val baseTint = if (highlighted) {
-        BiliFlowTokens.BiliPink.copy(alpha = 0.34f)
+        accent.copy(alpha = 0.34f)
     } else {
         tint
     }
@@ -79,9 +81,9 @@ fun LiquidGlassSurface(
         colorStops = arrayOf(
             0.0f to Color.White.copy(alpha = 0.42f),
             0.4f to Color.White.copy(alpha = 0.06f),
-            // 玻璃底缘统一带浅粉高光：未选中为柔和浅粉，选中 / 激活态更明显
-            1.0f to if (highlighted) BiliFlowTokens.BiliPink.copy(alpha = 0.55f)
-            else BiliFlowTokens.BiliPink.copy(alpha = 0.24f)
+            // 玻璃底缘高光：未选中为柔和强调色，选中 / 激活态更明显
+            1.0f to if (highlighted) accent.copy(alpha = 0.55f)
+            else accent.copy(alpha = 0.24f)
         ),
         start = Offset(0f, 0f),
         end = Offset(1400f, 1400f)

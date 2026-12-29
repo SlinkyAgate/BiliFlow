@@ -10,7 +10,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,34 +25,44 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.toBitmap
+import io.github.roc9579.biliflow.R
 import io.github.roc9579.biliflow.player.PlaybackProgress
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
+import kotlinx.coroutines.delay
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -61,11 +70,12 @@ import kotlin.math.roundToInt
 /**
  * B 站播放器风格底部进度条：
  * - 右侧「当前时间 / 总时长」，拖动时切换为预览时间
- * - 三层轨道：半透明剩余、已缓冲浅白、已播放层（正常速度浅粉 / 倍速彩虹猫流动效果）
+ * - 三层轨道：半透明剩余、已缓冲浅白、已播放层（正常速度浅粉 / 倍速经典彩虹猫流动效果）
  * - 点击任意位置跳转、横向拖动只预览松手跳转；拖动时轨道加粗 + 白色滑块 + 上方时间气泡
  * - 文字、轨道高度、滑块、气泡尺寸均按屏幕宽度比例自适应，轨道用 weight 占满剩余宽度
- * - boosted 为真时（非 1 倍速播放）已播放层改为像素风彩虹色带向左流动 + 白色像素星星，
- *   进度头部绘制像素风彩虹猫（Pop-Tart 身体、灰猫头、尾巴与四脚随节奏摆动），拖动时显示白色滑块
+ * - boosted 为真时（非 1 倍速播放）已播放层改为经典 Nyan Cat 六色阶梯像素彩虹尾迹向左流动 +
+ *   像素「+」星星，进度头部用经典 Nyan Cat 6 帧精灵（34×21，黑描边灰猫 + 粉色 Pop-Tart）逐帧播放；
+ *   拖动时显示白色滑块并暂回浅粉轨道
  * - horizontalPadding 由外层传入统一横向基准，让轨道左顶点与时间文字右缘对齐其它 UI
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -95,6 +105,24 @@ fun VideoProgressBar(
     }
     val positionText = if (dragging) (dragFraction * duration).toLong() else progress.positionMs
 
+    val context = LocalContext.current
+    // 经典 Nyan Cat 6 帧像素精灵：源自 nyan.cat 经典动画帧（参考
+    // NoahClemmensen/spicetify-nyan-bar-synced 的 nyan_1..6.png，34×21 调色板 PNG），
+    // 原画版权归 Nyan Cat 作者所有，仅作本非官方客户端的彩蛋展示
+    val catFrames = remember(context) {
+        val resIds = intArrayOf(
+            R.drawable.nyan_frame_1,
+            R.drawable.nyan_frame_2,
+            R.drawable.nyan_frame_3,
+            R.drawable.nyan_frame_4,
+            R.drawable.nyan_frame_5,
+            R.drawable.nyan_frame_6
+        )
+        resIds.map { id ->
+            ContextCompat.getDrawable(context, id)!!.toBitmap().asImageBitmap()
+        }
+    }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
@@ -115,9 +143,7 @@ fun VideoProgressBar(
         val trackTouchHeight = (w * 0.075f).coerceIn(28.dp, 40.dp)
         val thumbSize = (w * 0.032f).coerceIn(10.dp, 16.dp)
         val bubbleOffset = trackTouchHeight * 0.6f
-        // 倍速播放时轨道略微加高，让像素彩虹色带更清晰；拖动时仍统一用加粗高度
-        val boostedBarHeight = barHeight * 1.45f
-        val shownBarHeight = if (dragging) activeBarHeight else if (boosted) boostedBarHeight else barHeight
+        val shownBarHeight = if (dragging) activeBarHeight else barHeight
 
         Row(
             modifier = Modifier
@@ -162,27 +188,18 @@ fun VideoProgressBar(
             ) {
                 val trackWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
                 // 只在绘制阶段读取 state.value，避免每帧重组：
-                // nyanFlow 驱动彩虹色带向左流动与星星漂移，nyanBob 驱动彩虹猫尾巴 / 四脚 / 上下浮动
+                // nyanFlow 驱动经典阶梯彩虹尾迹与像素星星向左流动
                 val nyanFlow = rememberInfiniteTransition(label = "nyanFlow").animateFloat(
                     initialValue = 0f,
                     targetValue = 1f,
                     animationSpec = infiniteRepeatable(
-                        animation = tween(1050, easing = LinearEasing),
+                        animation = tween(620, easing = LinearEasing),
                         repeatMode = RepeatMode.Restart
                     ),
                     label = "nyanFlowShift"
                 )
-                val nyanBob = rememberInfiniteTransition(label = "nyanBob").animateFloat(
-                    initialValue = 0f,
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(420, easing = LinearEasing),
-                        repeatMode = RepeatMode.Reverse
-                    ),
-                    label = "nyanBobPhase"
-                )
 
-                // 底色 + 缓冲层 + 已播放层
+                // 底色 + 缓冲层；倍速且非拖动时由经典阶梯彩虹尾迹覆盖已播放段
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -197,44 +214,51 @@ fun VideoProgressBar(
                             .clip(RoundedCornerShape(50))
                             .background(Color.White.copy(alpha = 0.24f))
                     )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(fraction)
-                            .height(shownBarHeight)
-                            .clip(RoundedCornerShape(50))
-                            .drawBehind {
-                                if (boosted) {
-                                    // 彩虹猫尾迹：像素风彩虹色带随时间向左流动
-                                    drawNyanRainbowTail(flow = nyanFlow.value)
-                                } else {
-                                    drawRoundRect(
-                                        color = BiliFlowTokens.BiliPink,
-                                        cornerRadius = CornerRadius(size.height / 2f, size.height / 2f)
-                                    )
-                                }
-                            }
-                    )
+                    if (!boosted || dragging) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(fraction)
+                                .height(shownBarHeight)
+                                .clip(RoundedCornerShape(50))
+                                .background(BiliFlowTokens.BiliPink)
+                        )
+                    }
                 }
 
-                // 倍速播放时的像素彩虹猫：站在当前进度头部（拖动进度时让位给白色滑块）
+                // 倍速播放时的经典阶梯彩虹尾迹：随已播放长度延伸，向左流动
                 if (boosted && !dragging) {
-                    val catHeight = trackTouchHeight * 0.94f
-                    val catHeightPx = with(LocalDensity.current) { catHeight.toPx() }
-                    val catWidthPx = catHeightPx * (NyanSpriteWidthCells / NyanSpriteHeightCells)
                     Canvas(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
+                            .fillMaxWidth(fraction)
+                            .height(trackTouchHeight)
+                    ) {
+                        val tailH = size.height * 0.68f
+                        val top = (size.height - tailH) / 2f
+                        drawNyanRainbowTail(flow = nyanFlow.value, tailHeight = tailH, top = top)
+                    }
+                }
+
+                // 倍速播放时的经典 Nyan Cat 6 帧精灵：站在当前进度头部（拖动时让位给白色滑块）
+                if (boosted && !dragging) {
+                    val catHeight = trackTouchHeight * 0.94f
+                    val catHeightPx = with(LocalDensity.current) { catHeight.toPx() }
+                    val catWidthPx = catHeightPx * (NyanSpriteWidth / NyanSpriteHeight)
+                    NyanCatSprite(
+                        frames = catFrames,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
                             .offset {
-                                val rawX = trackWidthPx * fraction - catWidthPx * 0.52f
+                                // 精灵 34×21 中猫头中心约在 x=25，令猫头对齐进度头部，
+                                // 左侧阶梯尾巴与 Pop-Tart 自然接上彩虹尾迹
+                                val rawX = trackWidthPx * fraction - catWidthPx * 0.72f
                                 IntOffset(
                                     rawX.coerceIn(0f, (trackWidthPx - catWidthPx).coerceAtLeast(0f)).roundToInt(),
                                     0
                                 )
                             }
                             .size(width = with(LocalDensity.current) { catWidthPx.toDp() }, height = catHeight)
-                    ) {
-                        drawNyanCat(phase = nyanBob.value)
-                    }
+                    )
                 }
 
                 // 拖动滑块：跟随进度位置
@@ -288,6 +312,7 @@ fun VideoProgressBar(
                     text = " / ${formatDuration(duration)}",
                     color = BiliFlowTokens.TextMuted,
                     fontSize = timeFontSize,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1
                 )
             }
@@ -295,122 +320,85 @@ fun VideoProgressBar(
     }
 }
 
-/** 经典像素风彩虹猫配色：红橙黄绿蓝紫。 */
+/** 经典 Nyan Cat 彩虹六色：红橙黄绿蓝紫，取自经典像素彩虹尾迹。 */
 private val NyanRainbowColors = listOf(
-    Color(0xFFFF5A5A),
-    Color(0xFFFFA24D),
-    Color(0xFFFFE066),
-    Color(0xFF5FD97A),
-    Color(0xFF4FC3F7),
-    Color(0xFF9B7BFF)
+    Color(0xFFFF5555),
+    Color(0xFFFF922B),
+    Color(0xFFFFFF6E),
+    Color(0xFF9EFF7D),
+    Color(0xFF00BEFF),
+    Color(0xFF9E7DFF)
 )
 
-/** 彩虹猫像素网格：18 列 × 12 行，所有部件按该网格的整数倍坐标绘制。 */
-private const val NyanSpriteWidthCells = 18f
-private const val NyanSpriteHeightCells = 12f
+/** 经典 34×21 精灵宽高比。 */
+private const val NyanSpriteWidth = 34f
+private const val NyanSpriteHeight = 21f
 
 /**
- * 在进度条已播放区域绘制 Nyan Cat 式像素彩虹尾迹：
- * 色带宽度约为条高的 1.15 倍，随 [flow]（0..1 循环）整体向左流动；
- * 叠加几颗向左漂移的白色像素星星，增强流动的动感。
+ * 经典 Nyan Cat 阶梯像素彩虹尾迹：
+ * 六条等高色带，每条色带上方 1/3 按 5:3 台阶宽度交替本色与上一条色带颜色（最上层交替透明），
+ * 形成原版斜向阶梯边缘；整体随 [flow]（0..1 循环）向左流动，并叠加像素「+」星星。
  */
-private fun DrawScope.drawNyanRainbowTail(flow: Float) {
-    val h = size.height
+private fun DrawScope.drawNyanRainbowTail(flow: Float, tailHeight: Float, top: Float) {
     val w = size.width
-    if (h <= 0f || w <= 0f) return
-    val band = (h * 1.15f).coerceAtLeast(2f)
-    val total = band * NyanRainbowColors.size
-    val offset = (flow % 1f + 1f) % 1f * total
-    val startIndex = floor(offset / band).toInt() - 1
-    val count = ceil(w / band).toInt() + 2
-    for (i in 0 until count) {
-        val idx = startIndex + i
-        val left = idx * band - offset
-        if (left > w) break
-        val colorIndex = ((idx % NyanRainbowColors.size) + NyanRainbowColors.size) % NyanRainbowColors.size
-        drawRect(
-            color = NyanRainbowColors[colorIndex],
-            topLeft = Offset(left, 0f),
-            size = Size(band + 0.5f, h)
-        )
-    }
-    // 像素星星：沿尾迹向左漂移、上下错落
-    if (w > h * 4f) {
-        val starSize = (h * 0.24f).coerceAtLeast(1.2f)
-        for (k in 0 until 3) {
-            val p = ((1f - flow) + k * 0.37f) % 1f
-            val sx = p * (w - starSize)
-            val sy = if (k % 2 == 0) h * 0.26f else h * 0.58f
-            drawRect(Color.White.copy(alpha = 0.92f), topLeft = Offset(sx, sy), size = Size(starSize, starSize))
+    if (w <= 0f || tailHeight <= 0f) return
+    val bandH = tailHeight / NyanRainbowColors.size
+    val stepW = bandH * (5f / 3f)
+    val period = stepW * 2f
+    val shift = ((flow % 1f) + 1f) % 1f * period
+    val firstStep = floor(shift / stepW).toInt() - 1
+    val stepCount = ceil(w / stepW).toInt() + 3
+    for (band in NyanRainbowColors.indices) {
+        val y = top + band * bandH
+        val own = NyanRainbowColors[band]
+        val prev = if (band == 0) Color.Transparent else NyanRainbowColors[band - 1]
+        // 色带下 2/3 为整行实色
+        drawRect(own, topLeft = Offset(0f, y + bandH / 3f), size = Size(w, bandH * 2f / 3f + 0.5f))
+        // 色带上 1/3 按台阶交替，形成斜向阶梯
+        for (i in firstStep until firstStep + stepCount) {
+            val left = i * stepW - shift
+            if (left > w) break
+            val c = if ((i and 1) == 0) own else prev
+            if (c != Color.Transparent) {
+                drawRect(c, topLeft = Offset(left, y), size = Size(stepW + 0.5f, bandH / 3f + 0.5f))
+            }
         }
+    }
+    // 经典像素「+」星星：沿尾迹上方 / 下方随时间向左漂移
+    val starUnit = (bandH * 0.45f).coerceAtLeast(1.5f)
+    for (k in 0 until 3) {
+        val p = ((1f - flow) + k * 0.33f) % 1f
+        val sx = p * (w - starUnit * 3f).coerceAtLeast(0f)
+        val sy = if (k % 2 == 0) top - starUnit * 2.4f else top + tailHeight + starUnit * 0.1f
+        drawPixelStar(sx, sy, starUnit)
     }
 }
 
-/**
- * 像素风彩虹猫：Pop-Tart 身体（酥皮 + 粉色糖霜 + 糖粒）+ 灰猫头 + 耳朵 + 眼睛 + 腮红 + 嘴，
- * 尾巴左右摆动、四脚交替迈步、整体随 [phase]（0..1 往复）上下浮动。
- */
-private fun DrawScope.drawNyanCat(phase: Float) {
-    val unitX = size.width / NyanSpriteWidthCells
-    val unitY = size.height / NyanSpriteHeightCells
-    fun block(x: Float, y: Float, w: Float, h: Float, color: Color, radius: Float = 0f) {
-        val left = x * unitX
-        val top = y * unitY
-        val bw = w * unitX
-        val bh = h * unitY
-        if (radius > 0f) {
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(left, top),
-                size = Size(bw, bh),
-                cornerRadius = CornerRadius(radius * unitX, radius * unitY)
-            )
-        } else {
-            drawRect(color = color, topLeft = Offset(left, top), size = Size(bw, bh))
+private fun DrawScope.drawPixelStar(x: Float, y: Float, u: Float) {
+    val white = Color.White.copy(alpha = 0.92f)
+    drawRect(white, topLeft = Offset(x + u, y), size = Size(u, u))
+    drawRect(white, topLeft = Offset(x, y + u), size = Size(u * 3f, u))
+    drawRect(white, topLeft = Offset(x + u, y + u * 2f), size = Size(u, u))
+}
+
+/** 经典 Nyan Cat 6 帧精灵循环播放（100ms/帧），最近邻采样保持像素锐利。 */
+@Composable
+private fun NyanCatSprite(frames: List<ImageBitmap>, modifier: Modifier = Modifier) {
+    var frame by remember { mutableIntStateOf(0) }
+    LaunchedEffect(frames.size) {
+        while (true) {
+            delay(100)
+            frame = (frame + 1) % frames.size
         }
     }
-
-    val grey = Color(0xFFB9B7C9)
-    val greyDark = Color(0xFF918EA6)
-    val crust = Color(0xFFE7B57C)
-    val frosting = Color(0xFFFF9FBD)
-    val cheek = Color(0xFFFF7FA3)
-    val ink = Color(0xFF3E3A4D)
-    val white = Color(0xFFFFFFFF)
-    val yellow = Color(0xFFFFE066)
-    val cyan = Color(0xFF7FE3FF)
-
-    val bob = (phase - 0.5f) * 0.7f
-    // 尾巴：随节奏左右摆动
-    val tailShift = (phase - 0.5f) * 1.3f
-    block(0.3f + tailShift, 5.2f + bob, 2.2f, 1.6f, grey)
-    block(0.0f + tailShift * 1.4f, 4.6f + bob, 1.2f, 1.2f, greyDark)
-
-    // 四脚：交替迈步
-    val step = if (phase > 0.5f) 0.55f else -0.2f
-    block(2.9f, 9.2f + bob, 1.5f, 1.9f + step * 0.35f, greyDark)
-    block(5.3f, 9.2f + bob, 1.5f, 2.0f - step * 0.35f, grey)
-    block(7.7f, 9.2f + bob, 1.5f, 1.9f + step * 0.35f, greyDark)
-
-    // Pop-Tart 身体：酥皮外壳 + 粉色糖霜 + 糖粒
-    block(2.2f, 2.4f + bob, 8.8f, 7.4f, crust, radius = 0.9f)
-    block(3.0f, 3.2f + bob, 7.2f, 5.8f, frosting, radius = 0.7f)
-    block(3.9f, 4.1f + bob, 0.7f, 0.7f, white)
-    block(6.1f, 3.8f + bob, 0.7f, 0.7f, yellow)
-    block(8.2f, 4.8f + bob, 0.7f, 0.7f, cyan)
-    block(4.4f, 6.5f + bob, 0.7f, 0.7f, yellow)
-    block(6.8f, 6.8f + bob, 0.7f, 0.7f, white)
-    block(8.6f, 7.3f + bob, 0.7f, 0.7f, yellow)
-
-    // 灰色猫头：圆角头 + 两只耳朵 + 眼睛 + 腮红 + 嘴
-    block(11.2f, 2.6f + bob, 6.2f, 6.5f, grey, radius = 2.0f)
-    block(11.6f, 1.2f + bob, 2.0f, 2.0f, grey, radius = 0.6f)
-    block(15.0f, 1.2f + bob, 2.0f, 2.0f, grey, radius = 0.6f)
-    block(12.9f, 5.0f + bob, 0.9f, 1.4f, ink)
-    block(15.2f, 5.0f + bob, 0.9f, 1.4f, ink)
-    block(11.8f, 6.6f + bob, 1.1f, 0.8f, cheek)
-    block(15.9f, 6.6f + bob, 1.1f, 0.8f, cheek)
-    block(13.9f, 7.3f + bob, 1.2f, 0.5f, ink)
+    Canvas(modifier = modifier) {
+        val bitmap = frames[frame % frames.size]
+        drawImage(
+            image = bitmap,
+            dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+            filterQuality = FilterQuality.None
+        )
+    }
 }
 
 /** mm:ss，超过一小时用 h:mm:ss，和 B 站控制栏一致。 */

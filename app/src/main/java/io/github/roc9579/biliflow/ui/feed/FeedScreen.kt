@@ -1429,7 +1429,7 @@ fun FeedScreen(
                 modifier = Modifier.align(Alignment.Center)
             )
         }
-        if (feedItems.isEmpty() && isLoading) {
+        if (feedItems.isEmpty() && isLoading && !feedSwitching) {
             LoadingDots(modifier = Modifier.align(Alignment.Center), dotSize = 8.dp)
         }
 
@@ -1475,19 +1475,21 @@ fun FeedScreen(
                 modifier = Modifier.weight(1f).height(optionHeight),
                 contentAlignment = Alignment.Center
             ) {
-                // 抖音式来源标签：等宽标签 + 固定宽度玻璃胶囊，只做单一水平位移的弹簧滑动。
+                // 抖音式来源标签：等宽标签 + 收窄的中性玻璃胶囊，只做单一水平位移的弹簧滑动。
                 // 选中态不改字重（全部 Bold，仅文字颜色过渡），标签宽度恒定，
                 // 避免因选中后字体变粗导致标签重新测量、胶囊目标位置滞后而错位或抖动。
                 val tabs = FeedSource.entries
                 val selectedIndex = tabs.indexOf(source).coerceIn(0, tabs.size - 1)
-                // 三个标签等分顶栏中间的可用宽度，单标签宽度即胶囊宽度，天然适配各种屏宽
+                // 胶囊只比文字略宽，选项间距收紧，整体在顶栏中间居中
                 val tabsMaxWidth = w - sidePadding * 2f - controlSize * 2f - controlGap * 2f
-                val tabWidth = (tabsMaxWidth / tabs.size).coerceIn(64.dp, 96.dp)
-                val tabWidthPx = with(density) { tabWidth.toPx() }
-                val pillLeft = remember { Animatable(selectedIndex * tabWidthPx) }
+                val tabWidth = (tabsMaxWidth / tabs.size * 0.72f).coerceIn(56.dp, 72.dp)
+                val tabGap = 8.dp
+                val tabStride = tabWidth + tabGap
+                val tabStridePx = with(density) { tabStride.toPx() }
+                val pillLeft = remember { Animatable(selectedIndex * tabStridePx) }
                 var pillPlaced by remember { mutableStateOf(false) }
-                LaunchedEffect(selectedIndex, tabWidthPx) {
-                    val target = selectedIndex * tabWidthPx
+                LaunchedEffect(selectedIndex, tabStridePx) {
+                    val target = selectedIndex * tabStridePx
                     if (!pillPlaced) {
                         // 首次布局 / 从临时刷流切回时直接就位，不播放滑入动画
                         pillLeft.snapTo(target)
@@ -1496,10 +1498,16 @@ fun FeedScreen(
                         pillLeft.animateTo(target, IosMotion.TabSpring)
                     }
                 }
-                Box(modifier = Modifier.width(tabWidth * tabs.size).height(optionHeight)) {
+                Box(
+                    modifier = Modifier
+                        .width(tabWidth * tabs.size + tabGap * (tabs.size - 1))
+                        .height(optionHeight)
+                ) {
                     LiquidGlassSurface(
                         shape = RoundedCornerShape(BiliFlowTokens.Capsule),
                         highlighted = true,
+                        // 顶栏胶囊用中性白色高光，不使用浅粉强调色
+                        accent = Color.White,
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .offset { IntOffset(pillLeft.value.roundToInt(), 0) }
@@ -1508,6 +1516,7 @@ fun FeedScreen(
                     ) { }
                     Row(
                         modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.spacedBy(tabGap),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         tabs.forEach { option ->
@@ -1591,20 +1600,8 @@ fun FeedScreen(
         )
         } // end 底层刷流（可缩放 / 视差容器）
 
-        // 推荐 / 关注 / 热门切换时的轻量加载动画：随淡出进度显现，新内容到位后淡出
-        if (feedSwitching) {
-            LiquidGlassSurface(
-                shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .zIndex(1f)
-                    .graphicsLayer { alpha = maxOf(feedExit.value, feedEnter.value) }
-            ) {
-                Box(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
-                    LoadingDots()
-                }
-            }
-        }
+        // 切换板块时不再常驻居中加载动画：只在切到新页面后、该页视频真正处于
+        // Loading / Buffering 或首帧未就绪时，由该页自己的 VideoPlaceholder 与 LoadingDots 呈现
 
         // 8. 数据源状态提示（降级 / 登录 / 风控拦截），数秒后自动消失，点击可立即关闭
         LaunchedEffect(notice) {
