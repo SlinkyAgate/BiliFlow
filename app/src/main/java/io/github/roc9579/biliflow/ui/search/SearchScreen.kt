@@ -242,7 +242,7 @@ fun SearchScreen(
         AnimatedContent(
             targetState = contentMode,
             transitionSpec = {
-                (fadeIn(tween(220)) + slideInVertically(tween(280, easing = IosMotion.Standard)) { it / 20 }) togetherWith
+                (fadeIn(tween(220)) + slideInVertically(animationSpec = IosMotion.slideOffsetSpec()) { it / 20 }) togetherWith
                     fadeOut(tween(140))
             },
             label = "searchContent",

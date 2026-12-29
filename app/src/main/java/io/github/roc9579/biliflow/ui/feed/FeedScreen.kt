@@ -8,7 +8,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -591,20 +590,15 @@ fun FeedScreen(
 
         // iOS 式页面层级视差：全屏页推入时底层刷流向左让位 30% 并缩小压暗；
         // 抽屉打开时底层缩放并向右侧让出少量空间
+        // 与全屏页推入共用同一条弹簧曲线，保证页面位移与底层视差同起同止、可中断重定向
         val pushFraction by animateFloatAsState(
             targetValue = if (showSearch || showDiscover) 1f else 0f,
-            animationSpec = tween(
-                durationMillis = if (showSearch || showDiscover) IosMotion.PUSH_MS else IosMotion.POP_MS,
-                easing = IosMotion.Standard
-            ),
+            animationSpec = IosMotion.PageSpring,
             label = "pushParallax"
         )
         val drawerFraction by animateFloatAsState(
             targetValue = if (showDrawer) 1f else 0f,
-            animationSpec = tween(
-                durationMillis = if (showDrawer) IosMotion.PUSH_MS else IosMotion.POP_MS,
-                easing = IosMotion.Standard
-            ),
+            animationSpec = IosMotion.PageSpring,
             label = "drawerParallax"
         )
 

@@ -3,8 +3,6 @@ package io.github.roc9579.biliflow.ui.feed
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -14,7 +12,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -64,15 +64,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -93,6 +94,7 @@ import io.github.roc9579.biliflow.data.model.CommentItem
 import io.github.roc9579.biliflow.data.model.VideoItem
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 import io.github.roc9579.biliflow.ui.theme.IosMotion
+import io.github.roc9579.biliflow.ui.theme.IosSheetShape
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -162,11 +164,47 @@ fun CommentSheet(
 
     val dragOffset = remember { Animatable(0f) }
     val dragThresholdPx = with(LocalDensity.current) { 96.dp.toPx() }
+    val sheetHeightPx = with(LocalDensity.current) {
+        (LocalConfiguration.current.screenHeightDp * 0.86f).dp.toPx()
+    }
 
     fun dismissSheet() {
         focusManager.clearFocus()
         keyboard?.hide()
         onDismiss()
+    }
+
+    // 手柄拖拽：向下 1:1 跟手，向上越界走橡胶阻力；松手后按动量投射决定关闭或弹簧回弹
+    val dragState = rememberDraggableState { delta ->
+        scope.launch {
+            val raw = dragOffset.value + delta
+            val next = if (raw >= 0f) {
+                raw.coerceAtMost(sheetHeightPx)
+            } else {
+                -IosMotion.rubberBand(-raw, sheetHeightPx)
+            }
+            dragOffset.snapTo(next)
+        }
+    }
+
+    fun settleSheetDrag(velocity: Float) {
+        scope.launch {
+            if (IosMotion.shouldDismiss(dragOffset.value, velocity, dragThresholdPx)) {
+                // 惯性落点越过阈值：顺势把面板抛出屏幕再关闭
+                dragOffset.animateTo(
+                    targetValue = sheetHeightPx,
+                    animationSpec = tween(180, easing = IosMotion.Accelerate)
+                )
+                dismissSheet()
+            } else {
+                // 原地回弹：把松手速度交接给弹簧，从当前位置与速度继续
+                dragOffset.animateTo(
+                    targetValue = 0f,
+                    animationSpec = IosMotion.SheetSpring,
+                    initialVelocity = velocity
+                )
+            }
+        }
     }
 
     fun requireLogin(): Boolean {
@@ -216,13 +254,18 @@ fun CommentSheet(
     }
 
     LaunchedEffect(visible) {
-        if (!visible) {
+        if (visible) {
+            // 重新打开前复位上次拖拽位移，避免面板从屏幕外出现
+            if (dragOffset.value != 0f) dragOffset.snapTo(0f)
+        } else {
             showEmoji = false
             replyTarget = null
             replyRootId = null
-            dragOffset.snapTo(0f)
             focusManager.clearFocus()
             keyboard?.hide()
+            // 等退出动画播完再把拖拽位移归零，避免关闭瞬间面板闪回原位
+            delay(320)
+            dragOffset.snapTo(0f)
         }
     }
 
@@ -435,7 +478,13 @@ fun CommentSheet(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.46f))
+                    .drawBehind {
+                        val progress = if (sheetHeightPx > 0f) {
+                            (dragOffset.value / sheetHeightPx).coerceIn(0f, 1f)
+                        } else 0f
+                        // 遮罩随下拉距离实时变淡（在绘制阶段读取状态，不触发重组）
+                        drawRect(Color.Black.copy(alpha = 0.46f * (1f - progress)))
+                    }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -461,7 +510,7 @@ fun CommentSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                        .clip(IosSheetShape)
                         .background(CommentBackground)
                 ) {
                     // 下拉手柄（可拖动关闭）
@@ -469,39 +518,12 @@ fun CommentSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(26.dp)
-                            .pointerInput(Unit) {
-                                detectVerticalDragGestures(
-                                    onVerticalDrag = { change, dragAmount ->
-                                        change.consume()
-                                        scope.launch {
-                                            dragOffset.snapTo((dragOffset.value + dragAmount).coerceAtLeast(0f))
-                                        }
-                                    },
-                                    onDragEnd = {
-                                        if (dragOffset.value > dragThresholdPx) {
-                                            scope.launch {
-                                                dragOffset.snapTo(0f)
-                                                dismissSheet()
-                                            }
-                                        } else {
-                                            scope.launch {
-                                                dragOffset.animateTo(
-                                                    0f,
-                                                    spring(dampingRatio = 0.8f, stiffness = 480f)
-                                                )
-                                            }
-                                        }
-                                    },
-                                    onDragCancel = {
-                                        scope.launch {
-                                            dragOffset.animateTo(
-                                                0f,
-                                                spring(dampingRatio = 0.8f, stiffness = 480f)
-                                            )
-                                        }
-                                    }
-                                )
-                            },
+                            .draggable(
+                                state = dragState,
+                                orientation = Orientation.Vertical,
+                                onDragStarted = { scope.launch { dragOffset.stop() } },
+                                onDragStopped = { velocity -> settleSheetDrag(velocity) }
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
@@ -1188,7 +1210,7 @@ private fun LikeButton(
         if (liked) {
             scale.snapTo(0.86f)
             scale.animateTo(1.32f, tween(110))
-            scale.animateTo(1f, spring(dampingRatio = 0.46f, stiffness = 520f))
+            scale.animateTo(1f, IosMotion.LikeSpring)
         } else {
             scale.animateTo(1f, tween(120))
         }

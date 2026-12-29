@@ -3,7 +3,6 @@ package io.github.roc9579.biliflow.ui.drawer
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -96,10 +95,11 @@ fun DrawerSheet(
     val showContent by remember { derivedStateOf { visible || panelProgress.value > 0.001f } }
 
     LaunchedEffect(visible) {
+        // 与底层视差共用同一条弹簧曲线；收起后弹簧会继续从当前位置响应，可中途反向打断
         if (visible) {
-            panelProgress.animateTo(1f, tween(IosMotion.PUSH_MS, easing = IosMotion.Standard))
+            panelProgress.animateTo(1f, IosMotion.PageSpring)
         } else {
-            panelProgress.animateTo(0f, tween(280, easing = IosMotion.Standard))
+            panelProgress.animateTo(0f, IosMotion.PageSpring)
             if (!visible) page = DrawerPage.Menu
         }
     }
@@ -591,7 +591,7 @@ private fun SettingSwitchRow(
 private fun AboutPage(onBack: () -> Unit) {
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         SubPageHeader("关于 BiliFlow", onBack)
-        Text("版本 0.7.0 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
+        Text("版本 0.7.1 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
         Spacer(Modifier.height(12.dp))
         AboutBlock(
             "非官方声明",

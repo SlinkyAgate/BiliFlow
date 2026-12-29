@@ -215,9 +215,10 @@ fun DiscoverScreen(
             targetState = tab,
             transitionSpec = {
                 val forward = targetState.ordinal > initialState.ordinal
-                (slideInHorizontally(tween(320, easing = IosMotion.Standard)) { if (forward) it / 4 else -it / 4 } +
+                val slideSpec = IosMotion.slideOffsetSpec()
+                (slideInHorizontally(animationSpec = slideSpec) { if (forward) it / 4 else -it / 4 } +
                     fadeIn(tween(200))) togetherWith
-                    (slideOutHorizontally(tween(240, easing = IosMotion.Standard)) { if (forward) -it / 4 else it / 4 } +
+                    (slideOutHorizontally(animationSpec = slideSpec) { if (forward) -it / 4 else it / 4 } +
                         fadeOut(tween(140)))
             },
             label = "discoverTab",
