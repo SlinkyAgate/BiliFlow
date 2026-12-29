@@ -56,7 +56,7 @@ B 站默认的观看流程是「在首页挑一个视频 → 进入播放页 →
 
 ### 方式一：下载在线构建产物（推荐）
 
-本项目使用 **GitHub Actions 在线编译发版**：推送 `v*` 标签或在 Actions 页面手动触发 `Build and Release APK` 工作流，CI 会安装 JDK 17 / Android SDK 36、生成一次性 CI 签名密钥、执行 `assembleRelease` 与单元测试，并把签名后的 `BiliFlow-v<version>.apk` 发布到 [GitHub Releases](https://github.com/roc9579/BiliFlow/releases)。下载 APK 到 Android 8.0+ 设备直接安装即可；CI 签名仅为了让产物可安装，不代表官方发布身份，若需自行验签请使用本机构建。
+本项目使用 **GitHub Actions 在线编译发版**：推送 `v*` 标签或在 Actions 页面手动触发 `Build and Release APK` 工作流，CI 会使用 runner 预装 Android SDK（`sdkmanager` 安装 platform / build-tools 36）、JDK 17、生成一次性 CI 签名密钥、执行 `assembleRelease` 与单元测试，并把签名后的 `BiliFlow-v<version>.apk` 发布到 [GitHub Releases](https://github.com/roc9579/BiliFlow/releases)。当前最新版本：[v0.13.0](https://github.com/roc9579/BiliFlow/releases/tag/v0.13.0)（`BiliFlow-v0.13.0.apk`，约 20 MB）。下载 APK 到 Android 8.0+ 设备直接安装即可；CI 签名仅为了让产物可安装，不代表官方发布身份，若需自行验签请使用本机构建。
 
 ### 方式二：本地构建
 
