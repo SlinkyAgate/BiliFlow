@@ -88,7 +88,7 @@ fun AuthorSheet(
         busy = true
         try {
             val list = repository.feedCustom(CustomFeedSpec.Author(mid, name), page)
-            videos = if (page == 1) list else videos + list.distinctBy { it.id }
+            videos = if (page == 1) list.distinctBy { it.id } else (videos + list).distinctBy { it.id }
             endReached = list.size < 20
         } catch (_: Exception) {
             endReached = true

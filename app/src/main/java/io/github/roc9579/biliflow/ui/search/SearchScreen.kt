@@ -140,10 +140,14 @@ fun SearchScreen(
         }
         val current = result
         result = if (page > 1) SearchResult(
-            videos = current.videos + next.videos,
-            authors = current.authors + next.authors,
+            videos = (current.videos + next.videos).distinctBy { it.id },
+            authors = (current.authors + next.authors).distinctBy { it.mid },
             totalCount = next.totalCount
-        ) else next
+        ) else SearchResult(
+            videos = next.videos.distinctBy { it.id },
+            authors = next.authors.distinctBy { it.mid },
+            totalCount = next.totalCount
+        )
         endReached = next.videos.size < 20 && next.authors.size < 20
     }
 

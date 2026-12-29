@@ -15,8 +15,8 @@ android {
         applicationId = "io.github.roc9579.biliflow"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.13.0"
+        versionCode = 15
+        versionName = "0.14.0"
     }
 
     // CI 在线发版时通过环境变量注入临时签名密钥，使 GitHub Releases 的 APK 可直接安装；

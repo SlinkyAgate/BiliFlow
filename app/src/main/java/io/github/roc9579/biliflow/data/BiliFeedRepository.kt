@@ -121,6 +121,7 @@ class BiliFeedRepository(
         if (bvid.isEmpty()) return null
         val author = modules.optJSONObject("module_author")
         val stat = archive.optJSONObject("stat")
+        val moduleStat = modules.optJSONObject("module_stat")
         return VideoItem(
             id = bvid,
             bvid = bvid,
@@ -131,8 +132,10 @@ class BiliFeedRepository(
             authorAvatar = author?.optString("face").orEmpty().https(),
             authorMid = author?.optLong("mid") ?: 0L,
             coverUrl = archive.optString("cover").https(),
-            likeCount = 0,
-            commentCount = stat?.optInt("reply") ?: 0,
+            likeCount = moduleStat?.optJSONObject("like")?.optInt("count") ?: 0,
+            commentCount = moduleStat?.optJSONObject("comment")?.optInt("count")
+                ?: stat?.optInt("reply")
+                ?: 0,
             durationSec = parseDurationText(archive.optString("duration_text"))
         )
     }
@@ -524,8 +527,9 @@ class BiliFeedRepository(
             authorAvatar = optString("face").ifEmpty { owner?.optString("face").orEmpty() }.https(),
             authorMid = optLong("mid").takeIf { it > 0L } ?: owner?.optLong("mid") ?: 0L,
             coverUrl = optString("pic").https(),
-            likeCount = stat?.optInt("like") ?: 0,
-            commentCount = stat?.optInt("review") ?: 0,
+            // 搜索视频结果接口返回顶层 like / review 字段，而非 nested stat 对象
+            likeCount = optInt("like").takeIf { it > 0 } ?: stat?.optInt("like") ?: 0,
+            commentCount = optInt("review").takeIf { it > 0 } ?: stat?.optInt("reply") ?: 0,
             durationSec = parseDurationText(optString("duration"))
         )
     }
@@ -681,14 +685,15 @@ class BiliFeedRepository(
         } catch (_: Exception) { }
         try {
             val mediaId = defaultFavFolder()
-            if (mediaId > 0L && video.aid > 0L) {
+            val aid = if (mediaId > 0L) archiveAid(video) else 0L
+            if (mediaId > 0L && aid > 0L) {
                 val medias = api.get(
                     BiliEndpoints.FAV_RESOURCES,
                     mapOf("media_id" to mediaId.toString(), "pn" to "1", "ps" to "40", "platform" to "web")
                 ).optJSONObject("data")?.optJSONArray("medias")
                 if (medias != null) {
                     faved = (0 until medias.length()).any {
-                        medias.optJSONObject(it)?.optLong("id") == video.aid
+                        medias.optJSONObject(it)?.optLong("id") == aid
                     }
                 }
             }
@@ -854,7 +859,7 @@ class BiliFeedRepository(
             .optJSONObject("data")?.optJSONObject("list")?.optJSONArray("vlist") ?: return emptyList()
         return (0 until array.length()).mapNotNull { i ->
             array.optJSONObject(i)?.toSpaceVideoItem()
-        }
+        }.distinctBy { it.id }
     }
 
     private fun JSONObject.toSpaceVideoItem(): VideoItem? {
@@ -870,7 +875,8 @@ class BiliFeedRepository(
             authorMid = optLong("mid"),
             coverUrl = optString("pic").https(),
             likeCount = 0,
-            commentCount = stat?.optInt("video_review") ?: 0,
+            // 投稿列表接口（vlist）返回顶层 comment 字段，无 nested stat 对象
+            commentCount = optInt("comment").takeIf { it > 0 } ?: stat?.optInt("reply") ?: 0,
             durationSec = parseDurationText(optString("length"))
         )
     }
@@ -897,7 +903,9 @@ class BiliFeedRepository(
         historyViewAt = cursor?.optLong("view_at") ?: 0L
         historyBusiness = cursor?.optString("business").orEmpty()
         val array = data.optJSONArray("list") ?: return emptyList()
-        return (0 until array.length()).mapNotNull { i -> array.optJSONObject(i)?.toHistoryItem() }
+        return (0 until array.length())
+            .mapNotNull { i -> array.optJSONObject(i)?.toHistoryItem() }
+            .distinctBy { it.id }
     }
 
     /** 历史游标条目：字段在顶层（title/cover/author_name）与嵌套 history（bvid/oid/cid）中，与稍后再看不同。 */
@@ -926,7 +934,9 @@ class BiliFeedRepository(
         // 每次打开都实时请求官方稍后再看列表，不做本地缓存
         val array = api.get(BiliEndpoints.WATCH_LATER).optJSONObject("data")?.optJSONArray("list")
             ?: return emptyList()
-        val all = (0 until array.length()).mapNotNull { i -> array.optJSONObject(i)?.toArchiveItem() }
+        val all = (0 until array.length())
+            .mapNotNull { i -> array.optJSONObject(i)?.toArchiveItem() }
+            .distinctBy { it.id }
         val from = (page - 1) * pageSize
         return if (from >= all.size) emptyList() else all.drop(from).take(pageSize)
     }
@@ -947,7 +957,9 @@ class BiliFeedRepository(
                 "platform" to "web"
             )
         ).optJSONObject("data")?.optJSONArray("medias") ?: return emptyList()
-        return (0 until array.length()).mapNotNull { i -> array.optJSONObject(i)?.toArchiveItem() }
+        return (0 until array.length())
+            .mapNotNull { i -> array.optJSONObject(i)?.toArchiveItem() }
+            .distinctBy { it.id }
     }
 
     /** 历史 / 稍后再看 / 收藏夹共用的稿件条目字段。 */
@@ -957,10 +969,12 @@ class BiliFeedRepository(
         // 收藏夹 / 历史 / 稍后再看的 UP 主字段可能是 owner 或 upper
         val owner = optJSONObject("owner") ?: optJSONObject("upper")
         val stat = optJSONObject("stat")
+        val cntInfo = optJSONObject("cnt_info")
         return VideoItem(
             id = bvid,
             bvid = bvid,
-            aid = optLong("aid"),
+            // 收藏夹接口 medias 项使用顶层 id 表示 aid
+            aid = optLong("aid").takeIf { it > 0L } ?: optLong("id"),
             cid = optLong("cid"),
             title = cleanHtml(optString("title")),
             author = owner?.optString("name").orEmpty().ifEmpty { "UP 主" },
@@ -968,7 +982,7 @@ class BiliFeedRepository(
             authorMid = owner?.optLong("mid") ?: 0L,
             coverUrl = optString("pic").ifEmpty { optString("cover") }.https(),
             likeCount = stat?.optInt("like") ?: 0,
-            commentCount = stat?.optInt("reply") ?: 0,
+            commentCount = stat?.optInt("reply") ?: cntInfo?.optInt("reply") ?: 0,
             durationSec = optInt("duration")
         )
     }

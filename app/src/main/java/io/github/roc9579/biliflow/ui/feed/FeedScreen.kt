@@ -3,6 +3,7 @@ package io.github.roc9579.biliflow.ui.feed
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -12,6 +13,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -60,8 +62,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -170,13 +174,18 @@ fun FeedScreen(
     var showQuickActions by remember { mutableStateOf(false) }
     var showDetail by remember { mutableStateOf(false) }
     var showAuthorSheet by remember { mutableStateOf<AuthorTarget?>(null) }
-    // 来源 / 临时刷流切换：整页水平滑动，旧页保留在原位直到新页带内容从对应方向滑入覆盖，
-    // 不再先清空列表或淡出到纯黑，彻底消除切换重载黑屏
+    // 来源 / 临时刷流切换：整页水平弹簧滑动；切换瞬间抓取当前视频帧作为旧页冻结底图，
+    // 新页带内容从对应方向滑入覆盖并在其上方轻微视差，全程不露黑底、不闪清晰封面
     val feedEnter = remember { Animatable(0f) }
     var feedDir by remember { mutableIntStateOf(0) }
     var feedSwitching by remember { mutableStateOf(false) }
+    var showOutgoingBackdrop by remember { mutableStateOf(false) }
     var feedLoadedOnce by remember { mutableStateOf(false) }
-    var outgoingItems by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var outgoingVideo by remember { mutableStateOf<VideoItem?>(null) }
+    /** 当前正在渲染视频的 TextureView，用于切换瞬间抓帧 */
+    var playerTexture by remember { mutableStateOf<TextureView?>(null) }
+    /** 切换瞬间冻结的旧视频帧（不依赖网络封面，避免重新加载造成黑帧） */
+    var outgoingFrame by remember { mutableStateOf<ImageBitmap?>(null) }
     /** 已加载刷流缓存：切换 Tab 先命中缓存；历史 / 稍后再看 / 收藏始终实时请求不入缓存 */
     val feedCache = remember { LinkedHashMap<FeedKey, List<VideoItem>>() }
     /** 返回上层刷流时恢复的现场，命中后直接还原列表与滚动位置，不重新请求 */
@@ -206,6 +215,8 @@ fun FeedScreen(
     }
     /** 临时刷流来源：搜索结果 / UP 主投稿 / 历史 / 稍后再看 / 收藏夹；null 表示三源正式流。 */
     var customFeed by remember { mutableStateOf<CustomFeedSpec?>(null) }
+    /** 顶栏胶囊当前高亮的来源：仅在内容真正切换的那一帧更新，与整页推入同一条弹簧同起同止 */
+    var pillSource by remember { mutableStateOf(source) }
     // 上一次的正式来源与是否处于临时刷流，用于计算切换方向（首次加载不播放退出动画）
     var lastSource by remember { mutableStateOf(source) }
     var lastWasCustom by remember { mutableStateOf(customFeed != null) }
@@ -213,6 +224,20 @@ fun FeedScreen(
         if (showDrawer) value = try { accountSession.profile() } catch (e: Exception) { null }
     }
     val scope = rememberCoroutineScope()
+
+    /**
+     * 切换前抓取当前正在渲染的视频帧（半分辨率，约 5–10ms），作为旧页冻结底图。
+     * 相比网络封面占位，抓帧不依赖异步加载，切换瞬间不会出现黑帧或清晰大封面。
+     */
+    fun captureCurrentFrame(): ImageBitmap? {
+        val texture = playerTexture ?: return null
+        if (!texture.isAvailable || texture.width <= 0 || texture.height <= 0) return null
+        return runCatching {
+            val frameWidth = (texture.width / 2).coerceAtLeast(1)
+            val frameHeight = (texture.height / 2).coerceAtLeast(1)
+            texture.getBitmap(frameWidth, frameHeight)?.asImageBitmap()
+        }.getOrNull()
+    }
 
     fun currentFeedKey(): FeedKey = customFeed?.let { FeedKey.Custom(it) } ?: FeedKey.Source(source)
 
@@ -235,15 +260,16 @@ fun FeedScreen(
     }
 
     suspend fun loadPage(page: Int, reset: Boolean) {
-        if (isLoading) return
+        if (!reset && isLoading) return
         isLoading = true
         try {
             val list = fetchPage(page)
             if (reset) {
-                feedItems = list
+                feedItems = list.distinctBy { it.id }
                 pagerState.scrollToPage(0)
             } else {
-                feedItems = feedItems + list
+                val seen = feedItems.mapTo(HashSet()) { it.id }
+                feedItems = feedItems + list.filter { it.id !in seen }
             }
             loadedPage = page
             if (reset) notice = null
@@ -310,7 +336,13 @@ fun FeedScreen(
     }
 
     fun selectSource(next: FeedSource) {
-        if (feedSwitching || (customFeed == null && source == next)) return
+        if (customFeed == null && source == next) return
+        // 未登录点击关注流时直接引导登录，避免顶部胶囊先滑到关注再弹回推荐
+        if (next == FeedSource.FOLLOWING && !activeRepository.isLoggedIn) {
+            notice = "关注流需要登录后才能使用"
+            showAccountSheet = true
+            return
+        }
         customFeed = null
         source = next
     }
@@ -338,7 +370,10 @@ fun FeedScreen(
         val restore = restoringSnapshot
         restoringSnapshot = null
         if (restore != null) {
-            outgoingItems = emptyList()
+            showOutgoingBackdrop = false
+            outgoingVideo = null
+            outgoingFrame = null
+            pillSource = source
             feedItems = restore.items
             loadedPage = restore.loadedPage
             pagerState.scrollToPage(
@@ -351,10 +386,26 @@ fun FeedScreen(
         if (!feedLoadedOnce) {
             loadPage(1, reset = true)
             feedLoadedOnce = true
+            // 空闲时后台预取另外两个来源的首屏写入缓存：首次点其它标签也能立刻起动画，不出现「点了没反应」
+            scope.launch {
+                FeedSource.entries.forEach { other ->
+                    if (other == source) return@forEach
+                    if (other == FeedSource.FOLLOWING && !activeRepository.isLoggedIn) return@forEach
+                    val key = FeedKey.Source(other)
+                    if (feedCache.containsKey(key)) return@forEach
+                    try {
+                        val list = activeRepository.feed(other, 1).filter { it.id !in dislikedIds }
+                        if (list.isNotEmpty()) cacheFeed(key, list)
+                    } catch (_: Exception) {
+                        // 预取失败不影响正常切换时再请求
+                    }
+                }
+            }
             return@LaunchedEffect
         }
         if (direction == 0) {
             // 同页刷新（如登录态变化）：保留当前画面，有缓存才替换
+            pillSource = source
             feedCache[key]?.let { cached ->
                 feedItems = cached
                 pagerState.scrollToPage(0)
@@ -364,14 +415,9 @@ fun FeedScreen(
         }
         feedSwitching = true
         try {
-            // 旧页内容留在原位（含正在播放的视频），新页数据就绪后才从侧边带内容滑入覆盖
-            outgoingItems = feedItems
+            // 当前真正正在看的视频（而非列表第一条），作为旧页底图信息
+            val prevVideo = feedItems.getOrNull(currentPage)
             feedDir = direction
-            var waited = 0
-            while (isLoading && waited < 2_000) {
-                kotlinx.coroutines.delay(40)
-                waited += 40
-            }
             val list = feedCache[key] ?: try {
                 fetchPage(1)
             } catch (e: Exception) {
@@ -384,31 +430,42 @@ fun FeedScreen(
                 null
             }
             if (list != null) {
-                // 旧页仍在播放时提前解析新页首条的播放地址，滑入即可起播，避免停在大封面上
-                val first = list.firstOrNull()
-                if (first != null && first.localResId == null && first.bvid.isNotEmpty() &&
-                    !prefetchCache.containsKey(first.id)
-                ) {
-                    try {
-                        activeRepository.resolvePlayback(first, settings.defaultQuality)?.let { streams ->
-                            prefetchCache = prefetchCache + (first.id to streams)
-                        }
-                    } catch (_: Exception) {
-                        // 预解析失败由页面正式加载流程重试
-                    }
-                }
+                // 关键顺序：先抓当前视频帧 → 新页移到屏外并替换列表（同一帧生效，画面连续）→ 弹簧推入。
+                // 旧页退场后立刻显示的是刚抓到的真实视频帧，不是待下载的封面，因此不会黑闪或卡大图。
+                val frame = captureCurrentFrame()
+                outgoingVideo = prevVideo
+                outgoingFrame = frame
+                showOutgoingBackdrop = frame != null || prevVideo != null
+                feedEnter.snapTo(1f)
                 feedItems = list
                 loadedPage = 1
                 pagerState.scrollToPage(0)
                 notice = null
-                // 新页已在屏外就位且首条播放地址已预备，整页水平推入；
-                // 单例 PlayerView 始终留在分页层，不重建 TextureView，也不会卡住清晰大封面
-                feedEnter.snapTo(1f)
-                feedEnter.animateTo(0f, tween(260, easing = IosMotion.Decelerate))
+                // 胶囊与内容在同一帧开始运动，避免「胶囊先到、内容后到」的割裂感
+                pillSource = source
+                // 首条播放地址异步预解析，不阻塞整页滑入动画
+                val first = list.firstOrNull()
+                if (first != null && first.localResId == null && first.bvid.isNotEmpty() &&
+                    !prefetchCache.containsKey(first.id)
+                ) {
+                    scope.launch {
+                        try {
+                            activeRepository.resolvePlayback(first, settings.defaultQuality)?.let { streams ->
+                                prefetchCache = prefetchCache + (first.id to streams)
+                            }
+                        } catch (_: Exception) {
+                            // 预解析失败由页面正式加载流程重试
+                        }
+                    }
+                }
+                // 使用与顶部胶囊同一条物理弹簧曲线推入，可随时被再次切换打断
+                feedEnter.animateTo(0f, IosMotion.TabSpring)
             }
         } finally {
             if (feedEnter.value > 0.001f) feedEnter.snapTo(0f)
-            outgoingItems = emptyList()
+            showOutgoingBackdrop = false
+            outgoingVideo = null
+            outgoingFrame = null
             feedSwitching = false
         }
     }
@@ -471,7 +528,8 @@ fun FeedScreen(
     // 避免转场期间每帧重建 RenderEffect 与频繁重组导致掉帧
     val visualEffectsIdle by remember {
         derivedStateOf {
-            pushFractionState.value < 0.002f &&
+            !feedSwitching &&
+                pushFractionState.value < 0.002f &&
                 drawerFractionState.value < 0.002f &&
                 commentFractionState.value < 0.002f &&
                 feedEnter.value < 0.002f &&
@@ -639,6 +697,7 @@ fun FeedScreen(
         val video = if (partCid > 0L) base.copy(cid = partCid) else base
         showQualityPicker = false
         qualityQn = qn
+        prefetchCache = prefetchCache - video.id
         scope.launch {
             try {
                 val streams = activeRepository.resolvePlayback(video, qn)
@@ -703,8 +762,9 @@ fun FeedScreen(
             interaction = interaction.copy(liked = !nextLiked)
             return
         }
+        val prevLikeCount = video.likeCount
         locallyToggledLikes = locallyToggledLikes + video.id
-        updateVideoCounts(video.id, likeCount = (video.likeCount + if (nextLiked) 1 else -1).coerceAtLeast(0))
+        updateVideoCounts(video.id, likeCount = (prevLikeCount + if (nextLiked) 1 else -1).coerceAtLeast(0))
         scope.launch {
             try {
                 activeRepository.like(video, nextLiked)
@@ -712,8 +772,9 @@ fun FeedScreen(
             } catch (e: Exception) {
                 likedIds = if (nextLiked) likedIds - video.id else likedIds + video.id
                 interaction = interaction.copy(liked = !nextLiked)
+                locallyToggledLikes = locallyToggledLikes - video.id
                 // 回滚乐观更新：恢复点赞前的计数
-                updateVideoCounts(video.id, likeCount = video.likeCount)
+                updateVideoCounts(video.id, likeCount = prevLikeCount)
                 notice = e.message ?: "点赞失败"
             }
         }
@@ -976,19 +1037,41 @@ fun FeedScreen(
                     translationX = size.width * (0.06f * drawerFraction - 0.30f * pushFraction)
                 }
         ) {
-        // 切换来源时的柔和氛围底：只保留虚化压暗的旧页封面并随新页推入淡出，
-        // 不再叠加第二个 VideoPlayer / TextureView，避免重建播放器与卡住清晰大图
-        if (feedSwitching && outgoingItems.isNotEmpty() && feedEnter.value > 0.001f) {
+        // 切换来源时的旧页冻结底图：直接绘制切换瞬间抓到的真实视频帧（与旧页最后一帧一致），
+        // 新页滑入时旧帧只做轻微反向视差并逐渐压暗，不黑屏、不重新下载封面、不闪清晰海报
+        if (showOutgoingBackdrop && (outgoingFrame != null || outgoingVideo != null)) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black)
-                    .graphicsLayer { alpha = 0.38f * feedEnter.value }
+                    .graphicsLayer {
+                        val progress = (1f - feedEnter.value).coerceIn(0f, 1f)
+                        translationX = -feedDir * progress * size.width * 0.22f
+                    }
             ) {
-                VideoPlaceholder(
-                    video = outgoingItems.firstOrNull(),
-                    modifier = Modifier.fillMaxSize(),
-                    soft = true
+                val frame = outgoingFrame
+                if (frame != null) {
+                    Image(
+                        bitmap = frame,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    // 兜底（抓帧失败，如 PiP 或极早期）：用虚化封面，不展示清晰大图
+                    VideoPlaceholder(
+                        video = outgoingVideo,
+                        modifier = Modifier.fillMaxSize(),
+                        soft = true
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            val progress = (1f - feedEnter.value).coerceIn(0f, 1f)
+                            drawRect(Color.Black.copy(alpha = 0.06f + 0.24f * progress))
+                        }
                 )
             }
         }
@@ -1066,7 +1149,8 @@ fun FeedScreen(
                                         .graphicsLayer {
                                             scaleX = zoom
                                             scaleY = zoom
-                                        }
+                                        },
+                                    onTextureView = { playerTexture = it }
                                 )
                                 // 仅在本页视频首帧未就绪时用虚化压暗的氛围占位盖住上一条残留画面，
                                 // 切换过渡期间不再叠清晰大封面
@@ -1619,7 +1703,7 @@ fun FeedScreen(
                 // 选中态不改字重（全部 Bold，仅文字颜色过渡），标签宽度恒定，
                 // 避免因选中后字体变粗导致标签重新测量、胶囊目标位置滞后而错位或抖动。
                 val tabs = FeedSource.entries
-                val selectedIndex = tabs.indexOf(source).coerceIn(0, tabs.size - 1)
+                val selectedIndex = tabs.indexOf(pillSource).coerceIn(0, tabs.size - 1)
                 // 胶囊只比文字略宽，选项间距收紧，整体在顶栏中间居中
                 val tabsMaxWidth = w - sidePadding * 2f - controlSize * 2f - controlGap * 2f
                 val tabWidth = (tabsMaxWidth / tabs.size * 0.72f).coerceIn(56.dp, 72.dp)
@@ -1658,7 +1742,7 @@ fun FeedScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         tabs.forEach { option ->
-                            val selected = option == source
+                            val selected = option == pillSource
                             val textColor by animateColorAsState(
                                 targetValue = if (selected) BiliFlowTokens.TextPrimary
                                 else BiliFlowTokens.TextMuted,

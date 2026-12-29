@@ -42,6 +42,8 @@ import io.github.roc9579.biliflow.data.model.VideoItem
 import io.github.roc9579.biliflow.ui.components.VideoCardRow
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 import io.github.roc9579.biliflow.ui.theme.IosMotion
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 
 /**
@@ -64,7 +66,47 @@ fun LibraryScreen(
     var loadingMore by remember { mutableStateOf(false) }
     var hasMore by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
+    // 历史 / 收藏夹接口不返回点赞与评论数，按 bvid 从公开 view 接口补全并缓存，
+    // 补全过程中的覆盖不改变官方顺序；记录进行中的 id 避免重复请求
+    var countCache by remember { mutableStateOf<Map<String, Pair<Int, Int>>>(emptyMap()) }
+    val enriching = remember { mutableSetOf<String>() }
     val scope = rememberCoroutineScope()
+
+    fun applyCounts(list: List<VideoItem>): List<VideoItem> = list.map { video ->
+        countCache[video.id]?.let { (like, comment) ->
+            video.copy(likeCount = like, commentCount = comment)
+        } ?: video
+    }
+
+    /** 对缺少计数的条目（点赞与评论都为 0）按 2 路并发补全真实计数，到达一批刷新一批。 */
+    fun enrichCounts(candidates: List<VideoItem>) {
+        val targets = candidates.filter { video ->
+            video.bvid.isNotEmpty() && video.likeCount == 0 && video.commentCount == 0 &&
+                video.id !in countCache && enriching.add(video.id)
+        }
+        if (targets.isEmpty()) return
+        scope.launch {
+            targets.chunked(2).forEach { chunk ->
+                val results = chunk.map { video ->
+                    async {
+                        video.id to try {
+                            repository.videoStat(video)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                }.awaitAll()
+                val updates = results.mapNotNull { (id, stat) ->
+                    stat?.let { id to (it.like to it.reply) }
+                }.toMap()
+                chunk.forEach { enriching.remove(it.id) }
+                if (updates.isNotEmpty()) {
+                    countCache = countCache + updates
+                    items = applyCounts(items)
+                }
+            }
+        }
+    }
 
     suspend fun load(reset: Boolean) {
         val targetPage = if (reset) 1 else page + 1
@@ -82,10 +124,11 @@ fun LibraryScreen(
                 val seen = items.mapTo(HashSet()) { it.id }
                 items + list.filter { it.id !in seen }
             }
-            items = merged
+            items = applyCounts(merged)
             page = targetPage
             // 官方接口一次返回不足一页，或本页没有新增条目时认为已到底
             hasMore = list.size >= 20 && merged.size > before && targetPage < 20
+            enrichCounts(merged)
         } catch (e: Exception) {
             message = e.message ?: "加载失败，请稍后重试"
             if (reset) hasMore = false

@@ -109,7 +109,7 @@ fun VideoPlaceholder(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = if (soft) 0.52f else 0.18f))
+                    .background(Color.Black.copy(alpha = if (soft) 0.32f else 0.16f))
             )
         } else {
             Box(
