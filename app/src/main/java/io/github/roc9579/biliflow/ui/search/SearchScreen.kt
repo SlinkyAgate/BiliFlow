@@ -318,7 +318,7 @@ private fun IdleContent(
                     )
                 }
             }
-            items(history, key = { "h-$it" }) { keyword ->
+            items(history.take(8), key = { "h-$it" }) { keyword ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -332,14 +332,16 @@ private fun IdleContent(
                     Icon(AppIcons.Search, null, tint = BiliFlowTokens.TextMuted, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(10.dp))
                     Text(keyword, color = BiliFlowTokens.TextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Text(
-                        "删除",
-                        color = BiliFlowTokens.TextMuted,
-                        fontSize = 11.sp,
-                        modifier = Modifier.clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { onRemoveHistory(keyword) }
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "删除历史「$keyword」",
+                        tint = BiliFlowTokens.TextMuted,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onRemoveHistory(keyword) }
                     )
                 }
             }

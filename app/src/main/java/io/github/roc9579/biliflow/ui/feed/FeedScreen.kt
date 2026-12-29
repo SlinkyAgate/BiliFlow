@@ -167,13 +167,19 @@ fun FeedScreen(
     var showQuickActions by remember { mutableStateOf(false) }
     var showDetail by remember { mutableStateOf(false) }
     var showAuthorSheet by remember { mutableStateOf<AuthorTarget?>(null) }
-    // 来源 / 临时刷流切换：抖音式整页水平滑动，方向由目标相对当前的位置决定
-    // feedExit 0→1 旧页向反方向滑出淡出；feedEnter 1→0 新页从目标方向滑入淡入
-    val feedExit = remember { Animatable(0f) }
+    // 来源 / 临时刷流切换：整页水平滑动，旧页保留在原位直到新页带内容从对应方向滑入覆盖，
+    // 不再先清空列表或淡出到纯黑，彻底消除切换重载黑屏
     val feedEnter = remember { Animatable(0f) }
     var feedDir by remember { mutableIntStateOf(0) }
     var feedSwitching by remember { mutableStateOf(false) }
     var feedLoadedOnce by remember { mutableStateOf(false) }
+    var outgoingItems by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+    /** 已加载刷流缓存：切换 Tab 先命中缓存；历史 / 稍后再看 / 收藏始终实时请求不入缓存 */
+    val feedCache = remember { LinkedHashMap<FeedKey, List<VideoItem>>() }
+    /** 返回上层刷流时恢复的现场，命中后直接还原列表与滚动位置，不重新请求 */
+    var restoringSnapshot by remember { mutableStateOf<FeedSnapshot?>(null) }
+    var feedBackStack by remember { mutableStateOf<List<FeedSnapshot>>(emptyList()) }
+    var lastAccountVersion by remember { mutableIntStateOf(accountVersion) }
     // M6：下一条播放地址预解析缓存、分 P 选集与当前分 P 序号
     var prefetchCache by remember { mutableStateOf(emptyMap<String, PlayStreams>()) }
     var pageParts by remember { mutableStateOf(emptyList<PagePart>()) }
@@ -205,12 +211,31 @@ fun FeedScreen(
     }
     val scope = rememberCoroutineScope()
 
+    fun currentFeedKey(): FeedKey = customFeed?.let { FeedKey.Custom(it) } ?: FeedKey.Source(source)
+
+    fun cacheFeed(key: FeedKey, items: List<VideoItem>) {
+        // 历史 / 稍后再看 / 收藏与官方账号实时同步，每次进入都重新请求，不写入本地缓存
+        if (key is FeedKey.Custom && key.spec in setOf(
+                CustomFeedSpec.History, CustomFeedSpec.WatchLater, CustomFeedSpec.Favorites
+            )
+        ) return
+        feedCache.remove(key)
+        feedCache[key] = items
+        while (feedCache.size > 6) feedCache.remove(feedCache.keys.first())
+    }
+
+    suspend fun fetchPage(page: Int): List<VideoItem> {
+        val list = (customFeed?.let { activeRepository.feedCustom(it, page) }
+            ?: activeRepository.feed(source, page)).filter { it.id !in dislikedIds }
+        if (page == 1) cacheFeed(currentFeedKey(), list)
+        return list
+    }
+
     suspend fun loadPage(page: Int, reset: Boolean) {
         if (isLoading) return
         isLoading = true
         try {
-            val list = (customFeed?.let { activeRepository.feedCustom(it, page) }
-                ?: activeRepository.feed(source, page)).filter { it.id !in dislikedIds }
+            val list = fetchPage(page)
             if (reset) {
                 feedItems = list
                 pagerState.scrollToPage(0)
@@ -239,10 +264,45 @@ fun FeedScreen(
         }
     }
 
+    /** 切换前保存当前刷流现场，供返回时原样恢复。 */
+    fun pushFeedSnapshot() {
+        val snap = FeedSnapshot(currentFeedKey(), feedItems, loadedPage, currentPage)
+        feedBackStack = (feedBackStack + snap).takeLast(12)
+    }
+
+    /** 进入临时刷流（搜索 / 作者 / 历史 / 稍后再看 / 收藏 / 相关）：记录来源现场，返回时可回到原处。 */
+    fun openCustomFeed(spec: CustomFeedSpec, scrollToVideoId: String? = null) {
+        if (currentFeedKey() == FeedKey.Custom(spec)) return
+        pendingScrollVideoId = scrollToVideoId
+        pushFeedSnapshot()
+        customFeed = spec
+    }
+
+    /** 从临时刷流返回：按栈逐层回到进入前的来源与滚动位置，而不是一律闪回主页推荐流。 */
+    fun popFeedSnapshot() {
+        val target = feedBackStack.lastOrNull() ?: run { customFeed = null; return }
+        feedBackStack = feedBackStack.dropLast(1)
+        restoringSnapshot = target
+        customFeed = (target.key as? FeedKey.Custom)?.spec
+        source = (target.key as? FeedKey.Source)?.source ?: source
+    }
+
+    fun selectSource(next: FeedSource) {
+        if (feedSwitching || (customFeed == null && source == next)) return
+        customFeed = null
+        source = next
+    }
+
     LaunchedEffect(source, accountVersion, customFeed) {
         activeRepository = repository
+        if (accountVersion != lastAccountVersion) {
+            // 登录态变化后清空缓存，关注流 / 互动状态重新拉取
+            feedCache.clear()
+            lastAccountVersion = accountVersion
+        }
+        val key = currentFeedKey()
         val isCustom = customFeed != null
-        // 切换方向：+1 新页从右侧滑入（更靠右的标签 / 进入临时刷流），-1 从左侧滑入，0 仅淡入刷新
+        // 切换方向：+1 新页从右侧滑入（更靠右的标签 / 进入临时刷流），-1 从左侧滑入，0 原地刷新
         val direction = when {
             !feedLoadedOnce -> 0
             isCustom && !lastWasCustom -> 1
@@ -252,40 +312,68 @@ fun FeedScreen(
         }
         lastSource = source
         lastWasCustom = isCustom
-        if (feedLoadedOnce) {
-            feedSwitching = true
-            try {
-                // 抖音式整页水平滑动：旧页按方向快速滑出淡出，新页加载完成后从对应方向滑入淡入
-                if (direction != 0) {
-                    feedDir = direction
-                    feedExit.animateTo(1f, tween(160, easing = IosMotion.Accelerate))
-                }
-                // 等正在进行的翻页请求结束，避免 reset 被 isLoading 的防抖直接返回
-                var waited = 0
-                while (isLoading && waited < 2_000) {
-                    kotlinx.coroutines.delay(40)
-                    waited += 40
-                }
-                // 先把新页放到对应方向的屏外（此时旧页已完全淡出，不会闪跳），再加载数据
-                feedExit.snapTo(0f)
-                feedEnter.snapTo(1f)
-                loadPage(1, reset = true)
-                if (direction != 0) {
-                    feedEnter.animateTo(0f, tween(280, easing = IosMotion.Decelerate))
-                } else {
-                    feedEnter.animateTo(0f, tween(200, easing = IosMotion.Standard))
-                }
-            } finally {
-                // 切换被取消时复位，避免内容停留在半透明或屏幕外
-                if (feedEnter.value > 0.001f || feedExit.value > 0.001f) {
-                    feedExit.snapTo(0f)
-                    feedEnter.snapTo(0f)
-                }
-                feedSwitching = false
-            }
-        } else {
+        // 返回上层刷流：直接还原列表与位置，不重载、不黑屏
+        val restore = restoringSnapshot
+        restoringSnapshot = null
+        if (restore != null) {
+            outgoingItems = emptyList()
+            feedItems = restore.items
+            loadedPage = restore.loadedPage
+            pagerState.scrollToPage(
+                restore.scrollIndex.coerceIn(0, (restore.items.size - 1).coerceAtLeast(0))
+            )
+            feedEnter.snapTo(0f)
+            feedSwitching = false
+            return@LaunchedEffect
+        }
+        if (!feedLoadedOnce) {
             loadPage(1, reset = true)
             feedLoadedOnce = true
+            return@LaunchedEffect
+        }
+        if (direction == 0) {
+            // 同页刷新（如登录态变化）：保留当前画面，有缓存才替换
+            feedCache[key]?.let { cached ->
+                feedItems = cached
+                pagerState.scrollToPage(0)
+                loadedPage = 1
+            } ?: loadPage(1, reset = true)
+            return@LaunchedEffect
+        }
+        feedSwitching = true
+        try {
+            // 旧页内容留在原位（含正在播放的视频），新页数据就绪后才从侧边带内容滑入覆盖
+            outgoingItems = feedItems
+            feedDir = direction
+            var waited = 0
+            while (isLoading && waited < 2_000) {
+                kotlinx.coroutines.delay(40)
+                waited += 40
+            }
+            val list = feedCache[key] ?: try {
+                fetchPage(1)
+            } catch (e: Exception) {
+                val message = e.message ?: "内容加载失败"
+                notice = message
+                if (e is BiliApiException && e.code == -101) {
+                    showAccountSheet = true
+                    if (customFeed == null) source = FeedSource.RECOMMEND else customFeed = null
+                }
+                null
+            }
+            if (list != null) {
+                feedItems = list
+                loadedPage = 1
+                pagerState.scrollToPage(0)
+                notice = null
+                // 新页已在屏外就位且带完整数据，整页水平推入覆盖旧页，全程无黑屏 / 空列表帧
+                feedEnter.snapTo(1f)
+                feedEnter.animateTo(0f, tween(300, easing = IosMotion.Decelerate))
+            }
+        } finally {
+            if (feedEnter.value > 0.001f) feedEnter.snapTo(0f)
+            outgoingItems = emptyList()
+            feedSwitching = false
         }
     }
     // 接近当前流末尾时按官方顺序续拉下一页，不做排序 / 加权 / 自研推荐
@@ -350,16 +438,17 @@ fun FeedScreen(
             pushFractionState.value < 0.002f &&
                 drawerFractionState.value < 0.002f &&
                 commentFractionState.value < 0.002f &&
-                feedExit.value < 0.002f &&
                 feedEnter.value < 0.002f &&
                 !pagerState.isScrollInProgress
         }
     }
 
-    // 点击搜索等全屏子页时立即暂停当前视频；子页打开期间若播放器因加载完成
-    // 自动起播也再次暂停，返回刷流后保持暂停态，由用户主动点击播放（不自动续播）
-    LaunchedEffect(showSearch, playbackState) {
-        if (showSearch) {
+    // 任何遮挡视频的大页面（抽屉 / 设置 / 关于 / 搜索 / 账号 / 更多面板 / 视频详情 / 作者页）
+    // 打开时立即暂停播放并在页面打开期间持续保持暂停；返回后由用户主动点击播放（不自动续播）
+    val obscuresVideo = showDrawer || showSearch || showAccountSheet ||
+        showQuickActions || showDetail || showAuthorSheet != null
+    LaunchedEffect(obscuresVideo, playbackState) {
+        if (obscuresVideo) {
             val player = controller.player
             if (player.isPlaying || player.playWhenReady) player.pause()
         }
@@ -707,7 +796,7 @@ fun FeedScreen(
             showComments -> showComments = false
             showSearch -> showSearch = false
             showDrawer -> showDrawer = false
-            customFeed != null -> customFeed = null
+            customFeed != null -> popFeedSnapshot()
         }
     }
 
@@ -847,25 +936,39 @@ fun FeedScreen(
                     translationX = size.width * (0.06f * drawerFraction - 0.30f * pushFraction)
                 }
         ) {
+        // 切换来源时的旧页现场：保留原视频画面并轻微视差，直到新页带完整数据从侧边推入覆盖，
+        // 因此整个切换过程始终有画面，不会出现重载黑屏
+        if (feedSwitching && outgoingItems.isNotEmpty() && feedEnter.value > 0.001f) {
+            val oldVideo = outgoingItems.firstOrNull()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .graphicsLayer {
+                        translationX = -feedDir * feedEnter.value * size.width * 0.16f
+                    }
+            ) {
+                if (!pipMode) {
+                    VideoPlayer(player = controller.player, modifier = Modifier.fillMaxSize())
+                    if (!firstFrameReady) {
+                        VideoPlaceholder(video = oldVideo, modifier = Modifier.fillMaxSize())
+                    }
+                }
+            }
+        }
+
         // 1. 分页层直接承载每页画面与每页 UI，由 VerticalPager 原生整页滑动驱动抖音式换页；
         //    折射层下移到每页的「视频 + 弹幕」内容层，避免把玻璃控件本身卷进 shader 自折射
         VerticalPager(
             state = pagerState,
             modifier = Modifier
                 .fillMaxSize()
-                // 推荐 / 关注 / 热门切换：抖音式整页水平滑动——旧页按方向滑出并淡出，
-                // 新页从对应方向（左 / 右 32% 屏宽处）滑入并淡入，不做缩放与圆角卡片
+                // 推荐 / 关注 / 热门切换：新页带内容从目标方向整页推入覆盖旧页，不淡出、不缩放
                 .graphicsLayer {
-                    val tExit = feedExit.value
-                    val tEnter = feedEnter.value
-                    if (tExit > 0.001f || tEnter > 0.001f) {
-                        val travel = 0.32f * size.width * feedDir
-                        translationX = travel * (tEnter - tExit)
-                        alpha = ((1f - tExit) * (1f - tEnter)).coerceIn(0f, 1f)
-                    } else {
-                        translationX = 0f
-                        alpha = 1f
-                    }
+                    translationX = if (feedEnter.value > 0.001f) {
+                        feedDir * feedEnter.value * size.width
+                    } else 0f
+                    alpha = 1f
                 }
         ) { page ->
             Box(
@@ -900,8 +1003,9 @@ fun FeedScreen(
                             } else Modifier
                         )
                 ) {
-                    // 单例 PlayerView 只在当前稳定页组合；PiP 时改由最上层小窗专用容器承载
-                    if (page == pagerState.settledPage && !pipMode) {
+                    // 单例 PlayerView 只在当前稳定页组合；切页过渡期间由底层旧页现场承载，
+                    // PiP 时改由最上层小窗专用容器承载
+                    if (page == pagerState.settledPage && !pipMode && !feedSwitching) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -929,9 +1033,8 @@ fun FeedScreen(
                                         }
                                 )
                                 // 已有可展示画面前用封面 / 占位盖在播放层之上：既避免黑屏，
-                                // 也遮住切条瞬间 Surface 里残留的上一条画面；就绪后撤下，
-                                // 占位不会在视频画面四周露边
-                                if (!firstFrameReady) {
+                                // 也遮住切条瞬间 Surface 里残留的上一条画面；切页过渡期间新页也用封面占位
+                                if (!firstFrameReady || feedSwitching) {
                                     VideoPlaceholder(
                                         video = currentVideo,
                                         modifier = Modifier.fillMaxSize()
@@ -1447,7 +1550,7 @@ fun FeedScreen(
         ) {
             LiquidGlassSurface(
                 shape = CircleShape,
-                onClick = { if (customFeed != null) customFeed = null else showDrawer = true },
+                onClick = { if (customFeed != null) popFeedSnapshot() else showDrawer = true },
                 modifier = Modifier.size(controlSize)
             ) {
                 Icon(
@@ -1536,7 +1639,7 @@ fun FeedScreen(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
                                     ) {
-                                        if (!feedSwitching && option != source) source = option
+                                        selectSource(option)
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1698,8 +1801,7 @@ fun FeedScreen(
                 },
                 onOpenDetail = { showDetail = true },
                 onOpenRelated = {
-                    pendingScrollVideoId = null
-                    customFeed = CustomFeedSpec.Related(currentVideo.bvid, currentVideo.title.take(12))
+                    openCustomFeed(CustomFeedSpec.Related(currentVideo.bvid, currentVideo.title.take(12)))
                 },
                 onSendDanmaku = {
                     showDetail = true
@@ -1714,6 +1816,7 @@ fun FeedScreen(
                 onRefreshFeed = {
                     scope.launch {
                         activeRepository.refreshFeed()
+                        feedCache.remove(currentFeedKey())
                         loadPage(1, reset = true)
                         notice = "已换一批内容"
                     }
@@ -1731,8 +1834,7 @@ fun FeedScreen(
                 onDismiss = { showDetail = false },
                 onNotice = { notice = it },
                 onOpenRelatedFeed = { spec, videoId ->
-                    pendingScrollVideoId = videoId
-                    customFeed = spec
+                    openCustomFeed(spec, videoId)
                     showDetail = false
                 },
                 onPlayPart = { part: PagePart ->
@@ -1756,8 +1858,7 @@ fun FeedScreen(
                 repository = activeRepository,
                 onDismiss = { showAuthorSheet = null },
                 onOpenAuthorFeed = { spec, videoId ->
-                    pendingScrollVideoId = videoId
-                    customFeed = spec
+                    openCustomFeed(spec, videoId)
                     showSearch = false
                 },
                 onNotice = { notice = it }
@@ -1777,8 +1878,7 @@ fun FeedScreen(
                 settings = settings,
                 onDismiss = { showSearch = false },
                 onOpenSearchFeed = { spec, videoId ->
-                    pendingScrollVideoId = videoId
-                    customFeed = spec
+                    openCustomFeed(spec, videoId)
                     showSearch = false
                 },
                 // 从搜索结果点作者：保留搜索页在底层，关闭作者面板后回到原搜索结果
@@ -1799,7 +1899,7 @@ fun FeedScreen(
                 showDrawer = false
                 showAccountSheet = true
             },
-            onSelectCustomFeed = { spec -> customFeed = spec },
+            onSelectCustomFeed = { spec -> openCustomFeed(spec) },
             onSettingsChanged = {
                 autoPlayNext = settings.autoPlayNext
                 danmakuEnabled = settings.danmakuEnabled
@@ -1849,6 +1949,20 @@ fun FeedScreen(
 
 /** 作者半屏页的目标 UP 主。 */
 private data class AuthorTarget(val mid: Long, val name: String, val avatar: String = "")
+
+/** 刷流导航键：正式来源 Tab 或临时刷流（搜索 / 作者 / 历史 / 稍后再看 / 收藏夹 / 相关）。 */
+private sealed interface FeedKey {
+    data class Source(val source: FeedSource) : FeedKey
+    data class Custom(val spec: CustomFeedSpec) : FeedKey
+}
+
+/** 返回上层刷流时恢复的现场，保证「从哪里来就回哪里去」。 */
+private data class FeedSnapshot(
+    val key: FeedKey,
+    val items: List<VideoItem>,
+    val loadedPage: Int,
+    val scrollIndex: Int
+)
 
 /** 倍速档位文字：去掉尾部的 0 与小数点（1f → "1"，0.75f → "0.75"，1.25f → "1.25"）。 */
 private fun formatSpeed(speed: Float): String =

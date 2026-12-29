@@ -31,6 +31,11 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_PIP_ENABLED, false)
         set(value) { prefs.edit().putBoolean(KEY_PIP_ENABLED, value).apply(); bump() }
 
+    /** 切到后台是否继续播放：默认关闭，离开应用立即暂停；由用户在设置中主动开启。 */
+    var backgroundPlayEnabled: Boolean
+        get() = prefs.getBoolean(KEY_BACKGROUND_PLAY, false)
+        set(value) { prefs.edit().putBoolean(KEY_BACKGROUND_PLAY, value).apply(); bump() }
+
     /** 默认清晰度 qn，0 表示自动（由平台本次下发档位决定）。 */
     var defaultQuality: Int
         get() = prefs.getInt(KEY_DEFAULT_QUALITY, 0)
@@ -125,7 +130,8 @@ class SettingsStore(context: Context) {
     fun addSearchHistory(keyword: String) {
         val clean = keyword.trim()
         if (clean.isEmpty()) return
-        val next = (listOf(clean) + searchHistory().filter { it != clean }).take(12)
+        // 固定上限 8 条并去重，避免历史列表随使用无限增长
+        val next = (listOf(clean) + searchHistory().filter { it != clean }).take(8)
         prefs.edit().putString(KEY_SEARCH_HISTORY, next.joinToString(SEP)).apply()
     }
 
@@ -141,6 +147,7 @@ class SettingsStore(context: Context) {
     private companion object {
         const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
         const val KEY_PIP_ENABLED = "pip_enabled"
+        const val KEY_BACKGROUND_PLAY = "background_play_enabled"
         const val KEY_DEFAULT_QUALITY = "default_quality"
         const val KEY_DANMAKU_ENABLED = "danmaku_enabled"
         const val KEY_DANMAKU_OPACITY = "danmaku_opacity"

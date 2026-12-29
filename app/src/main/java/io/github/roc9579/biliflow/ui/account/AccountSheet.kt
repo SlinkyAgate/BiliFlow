@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -66,6 +67,8 @@ fun AccountSheet(
     val scope = rememberCoroutineScope()
     var profile by remember { mutableStateOf<AccountProfile?>(null) }
     var profileLoaded by remember { mutableStateOf(false) }
+    // 账号资料首次加载完成前不渲染扫码登录页，避免已登录用户弹出账号面板时二维码一闪而过
+    var checkingProfile by remember { mutableStateOf(true) }
     var mode by remember { mutableStateOf(LoginMode.QR) }
     var ticket by remember { mutableStateOf<QrTicket?>(null) }
     var qrMessage by remember { mutableStateOf("正在获取二维码…") }
@@ -80,6 +83,7 @@ fun AccountSheet(
             null
         }
         profileLoaded = true
+        checkingProfile = false
     }
 
     suspend fun requestQr() {
@@ -145,7 +149,21 @@ fun AccountSheet(
             Text(text = "账号", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             HorizontalDivider()
 
-            if (profile != null) {
+            if (checkingProfile) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.dp,
+                        color = BiliFlowTokens.BiliPink
+                    )
+                    Spacer(Modifier.padding(horizontal = 10.dp))
+                    Text("正在读取账号信息…", style = MaterialTheme.typography.bodySmall, color = BiliFlowTokens.TextMuted)
+                }
+            } else if (profile != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AsyncImage(
                         model = profile!!.faceUrl,

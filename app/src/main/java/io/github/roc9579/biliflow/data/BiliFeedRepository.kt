@@ -826,7 +826,10 @@ class BiliFeedRepository(
 
     // ---------- 临时刷流来源：搜索 / UP 主投稿 / 历史 / 稍后再看 / 收藏夹 ----------
 
+    /** 官方历史 IFS 游标：max / view_at / business 三元组共同决定下一页，首页从 0 开始实时拉取。 */
     private var historyCursorMax: Long = 0L
+    private var historyViewAt: Long = 0L
+    private var historyBusiness: String = ""
 
     override suspend fun feedCustom(spec: CustomFeedSpec, page: Int, pageSize: Int): List<VideoItem> {
         buvid.ensure()
@@ -873,17 +876,54 @@ class BiliFeedRepository(
     }
 
     private suspend fun history(page: Int, pageSize: Int): List<VideoItem> {
-        if (page <= 1) historyCursorMax = 0L
-        val data = api.get(
-            BiliEndpoints.HISTORY_CURSOR,
-            mapOf("max" to historyCursorMax.toString(), "ps" to pageSize.toString(), "business" to "archive")
-        ).optJSONObject("data") ?: return emptyList()
-        historyCursorMax = data.optJSONObject("cursor")?.optLong("max") ?: historyCursorMax
+        if (page <= 1) {
+            // 每次重新进入历史页都从「当前时间」实时拉取，与官方账号历史保持一致
+            historyCursorMax = 0L
+            historyViewAt = 0L
+            historyBusiness = ""
+        }
+        val params = mutableMapOf(
+            "ps" to pageSize.coerceAtMost(30).toString(),
+            "type" to "archive"
+        )
+        if (historyCursorMax > 0L) {
+            params["max"] = historyCursorMax.toString()
+            params["view_at"] = historyViewAt.toString()
+            if (historyBusiness.isNotEmpty()) params["business"] = historyBusiness
+        }
+        val data = api.get(BiliEndpoints.HISTORY_CURSOR, params).optJSONObject("data") ?: return emptyList()
+        val cursor = data.optJSONObject("cursor")
+        historyCursorMax = cursor?.optLong("max") ?: 0L
+        historyViewAt = cursor?.optLong("view_at") ?: 0L
+        historyBusiness = cursor?.optString("business").orEmpty()
         val array = data.optJSONArray("list") ?: return emptyList()
-        return (0 until array.length()).mapNotNull { i -> array.optJSONObject(i)?.toArchiveItem() }
+        return (0 until array.length()).mapNotNull { i -> array.optJSONObject(i)?.toHistoryItem() }
+    }
+
+    /** 历史游标条目：字段在顶层（title/cover/author_name）与嵌套 history（bvid/oid/cid）中，与稍后再看不同。 */
+    private fun JSONObject.toHistoryItem(): VideoItem? {
+        val h = optJSONObject("history") ?: return null
+        val bvid = h.optString("bvid")
+        if (bvid.isEmpty()) return null
+        val stat = optJSONObject("stat")
+        return VideoItem(
+            id = bvid,
+            bvid = bvid,
+            aid = h.optLong("oid"),
+            cid = h.optLong("cid"),
+            title = cleanHtml(optString("title")),
+            author = optString("author_name").ifEmpty { "UP 主" },
+            authorAvatar = optString("author_face").https(),
+            authorMid = optLong("author_mid"),
+            coverUrl = optString("cover").https(),
+            likeCount = stat?.optInt("like") ?: 0,
+            commentCount = stat?.optInt("reply") ?: 0,
+            durationSec = optInt("duration")
+        )
     }
 
     private suspend fun watchLater(page: Int, pageSize: Int): List<VideoItem> {
+        // 每次打开都实时请求官方稍后再看列表，不做本地缓存
         val array = api.get(BiliEndpoints.WATCH_LATER).optJSONObject("data")?.optJSONArray("list")
             ?: return emptyList()
         val all = (0 until array.length()).mapNotNull { i -> array.optJSONObject(i)?.toArchiveItem() }

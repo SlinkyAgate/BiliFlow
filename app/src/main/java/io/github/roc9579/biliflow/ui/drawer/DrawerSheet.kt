@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,21 +46,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import io.github.roc9579.biliflow.data.SettingsStore
@@ -90,12 +97,31 @@ fun DrawerSheet(
     // 抽屉开合进度：0 收起、1 完全展开；驱动左侧面板滑入与遮罩淡入
     val panelProgress = remember { Animatable(0f) }
     val showContent by remember { derivedStateOf { visible || panelProgress.value > 0.001f } }
+    // 向左滑动关闭抽屉：跟手位移 dragPx（负值），超过阈值或松手后收起回到视频页
+    val dismiss by rememberUpdatedState(onDismiss)
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val drawerWidthPx = with(density) { 310.dp.toPx() }
+    val dismissThresholdPx = drawerWidthPx * 0.20f
+    var dragPx by remember { mutableFloatStateOf(0f) }
+    val settleDrag = remember { Animatable(0f) }
+
+    fun settleBack() {
+        val start = dragPx
+        if (start >= -0.5f) { dragPx = 0f; return }
+        scope.launch {
+            settleDrag.snapTo(start)
+            settleDrag.animateTo(0f, IosMotion.TabSpring) { dragPx = value }
+        }
+    }
 
     LaunchedEffect(visible) {
         // 与底层视差共用同一条弹簧曲线；收起后弹簧会继续从当前位置响应，可中途反向打断
         if (visible) {
+            dragPx = 0f
             panelProgress.animateTo(1f, IosMotion.PageSpring)
         } else {
+            dragPx = 0f
             panelProgress.animateTo(0f, IosMotion.PageSpring)
             if (!visible) page = DrawerPage.Menu
         }
@@ -110,23 +136,46 @@ fun DrawerSheet(
                 .fillMaxSize()
                 .zIndex(3f)
         ) {
-            // 遮罩：随抽屉进度淡入淡出，消费点击避免穿透到播放器手势层
+            // 遮罩：随抽屉进度与跟手拖动淡入淡出，消费点击避免穿透到播放器手势层
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .drawBehind { drawRect(Color.Black.copy(alpha = 0.58f * panelProgress.value)) }
+                    .drawBehind {
+                        val scrimFade = (1f + dragPx / drawerWidthPx).coerceIn(0f, 1f)
+                        drawRect(Color.Black.copy(alpha = 0.58f * panelProgress.value * scrimFade))
+                    }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         enabled = visible
-                    ) { onDismiss() }
+                    ) { dismiss() }
             )
             Column(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .fillMaxHeight()
                     .width(310.dp)
-                    .graphicsLayer { translationX = -(1f - panelProgress.value) * size.width }
+                    .graphicsLayer { translationX = -(1f - panelProgress.value) * size.width + dragPx }
+                    .pointerInput(visible) {
+                        detectHorizontalDragGestures(
+                            onHorizontalDrag = { change, amount ->
+                                // 只有明确向左拖动才消费，避免和列表上下滚动冲突
+                                if (amount < 0f || dragPx < -0.5f) {
+                                    change.consume()
+                                    dragPx = (dragPx + amount).coerceIn(-drawerWidthPx, 0f)
+                                }
+                            },
+                            onDragEnd = {
+                                if (dragPx < -dismissThresholdPx) {
+                                    dragPx = 0f
+                                    dismiss()
+                                } else {
+                                    settleBack()
+                                }
+                            },
+                            onDragCancel = { settleBack() }
+                        )
+                    }
                     .background(
                         Brush.verticalGradient(
                             0f to Color(0xFF281E2B),
@@ -361,6 +410,15 @@ private fun SettingsPage(
         }
         Spacer(Modifier.height(10.dp))
         SettingSwitchRow(
+            title = "后台播放",
+            subtitle = "切到后台后继续播放（默认关闭，离开应用即暂停）",
+            checked = settings.backgroundPlayEnabled
+        ) {
+            settings.backgroundPlayEnabled = it
+            onChanged()
+        }
+        Spacer(Modifier.height(10.dp))
+        SettingSwitchRow(
             title = "画中画小窗",
             subtitle = "离开应用时自动进入小窗继续播放（默认关闭）",
             checked = settings.pipEnabled
@@ -567,7 +625,7 @@ private fun SettingSwitchRow(
 private fun AboutPage(onBack: () -> Unit) {
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         SubPageHeader("关于 BiliFlow", onBack)
-        Text("版本 0.11.0 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
+        Text("版本 0.12.0 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
         Spacer(Modifier.height(12.dp))
         AboutBlock(
             "非官方声明",

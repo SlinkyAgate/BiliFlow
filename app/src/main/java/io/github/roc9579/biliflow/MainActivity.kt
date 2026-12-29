@@ -14,13 +14,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.core.view.WindowCompat
 import io.github.roc9579.biliflow.data.SettingsStore
 import io.github.roc9579.biliflow.player.PlaybackService
+import io.github.roc9579.biliflow.player.PlayerController
 import io.github.roc9579.biliflow.ui.feed.FeedScreen
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTheme
+import org.koin.core.component.KoinComponent
+import org.koin.core.component.inject
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), KoinComponent {
 
     private val pipMode = mutableStateOf(false)
     private val settings by lazy { SettingsStore(applicationContext) }
+    private val controller: PlayerController by inject()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -32,6 +36,14 @@ class MainActivity : ComponentActivity() {
             BiliFlowTheme {
                 FeedScreen(pipMode = pipMode.value)
             }
+        }
+    }
+
+    /** 离开前台立即暂停：后台播放默认关闭，只有用户在设置中主动开启或处于小窗时才允许继续。 */
+    override fun onStop() {
+        super.onStop()
+        if (!settings.backgroundPlayEnabled && !isInPictureInPictureMode) {
+            controller.player.pause()
         }
     }
 

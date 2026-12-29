@@ -144,6 +144,10 @@ fun VideoProgressBar(
         val thumbSize = (w * 0.032f).coerceIn(10.dp, 16.dp)
         val bubbleOffset = trackTouchHeight * 0.6f
         val shownBarHeight = if (dragging) activeBarHeight else barHeight
+        // 倍速彩虹猫彩蛋与细进度条保持同一视觉量级：彩虹尾迹略高于轨道，猫精灵小巧贴合
+        val nyanTailHeight = (barHeight * 1.25f).coerceIn(5.dp, 8.dp)
+        val nyanCatHeight = (barHeight * 2.7f).coerceIn(13.dp, 18.dp)
+        val nyanLaneHeight = nyanCatHeight + 4.dp
 
         Row(
             modifier = Modifier
@@ -227,13 +231,13 @@ fun VideoProgressBar(
 
                 // 倍速播放时的经典阶梯彩虹尾迹：随已播放长度延伸，向左流动
                 if (boosted && !dragging) {
+                    val tailH = with(LocalDensity.current) { nyanTailHeight.toPx() }
                     Canvas(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .fillMaxWidth(fraction)
-                            .height(trackTouchHeight)
+                            .height(nyanLaneHeight)
                     ) {
-                        val tailH = size.height * 0.68f
                         val top = (size.height - tailH) / 2f
                         drawNyanRainbowTail(flow = nyanFlow.value, tailHeight = tailH, top = top)
                     }
@@ -241,8 +245,7 @@ fun VideoProgressBar(
 
                 // 倍速播放时的经典 Nyan Cat 6 帧精灵：站在当前进度头部（拖动时让位给白色滑块）
                 if (boosted && !dragging) {
-                    val catHeight = trackTouchHeight * 0.94f
-                    val catHeightPx = with(LocalDensity.current) { catHeight.toPx() }
+                    val catHeightPx = with(LocalDensity.current) { nyanCatHeight.toPx() }
                     val catWidthPx = catHeightPx * (NyanSpriteWidth / NyanSpriteHeight)
                     NyanCatSprite(
                         frames = catFrames,
@@ -257,7 +260,7 @@ fun VideoProgressBar(
                                     0
                                 )
                             }
-                            .size(width = with(LocalDensity.current) { catWidthPx.toDp() }, height = catHeight)
+                            .size(width = with(LocalDensity.current) { catWidthPx.toDp() }, height = nyanCatHeight)
                     )
                 }
 
