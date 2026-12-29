@@ -20,8 +20,6 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MonetizationOn
@@ -115,7 +113,8 @@ fun QuickActionPanel(
 
     val actions = buildList {
         add(ActionItem(
-            if (interaction.liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+            if (interaction.liked) io.github.roc9579.biliflow.ui.components.AppIcons.HeartFilled
+            else io.github.roc9579.biliflow.ui.components.AppIcons.HeartOutline,
             if (interaction.liked) "已点赞" else "点赞",
             if (interaction.liked) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary
         ) { onLike() })

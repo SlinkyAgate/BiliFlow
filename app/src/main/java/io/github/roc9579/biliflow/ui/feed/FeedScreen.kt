@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -35,13 +36,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Comment
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -63,6 +59,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -77,6 +74,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
@@ -100,6 +98,7 @@ import io.github.roc9579.biliflow.player.PlaybackProgress
 import io.github.roc9579.biliflow.player.PlaybackState
 import io.github.roc9579.biliflow.player.PlayerController
 import io.github.roc9579.biliflow.player.VideoPlayer
+import io.github.roc9579.biliflow.ui.components.AppIcons
 import io.github.roc9579.biliflow.ui.components.DanmakuLayer
 import io.github.roc9579.biliflow.ui.components.LiquidGlassSurface
 import io.github.roc9579.biliflow.ui.components.LoadingDots
@@ -113,8 +112,12 @@ import io.github.roc9579.biliflow.ui.drawer.DrawerSheet
 import io.github.roc9579.biliflow.ui.search.SearchScreen
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 import io.github.roc9579.biliflow.ui.theme.IosMotion
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
+import kotlin.math.roundToInt
 
 /**
  * 抖音式排版 + 液体玻璃控件 + 底部进度条：
@@ -167,8 +170,10 @@ fun FeedScreen(
     var showDetail by remember { mutableStateOf(false) }
     var showDiscover by remember { mutableStateOf(false) }
     var showAuthorSheet by remember { mutableStateOf<AuthorTarget?>(null) }
-    // 来源 / 临时刷流切换时的淡出淡入过渡：0 完全可见、1 完全隐藏
-    val feedTransition = remember { Animatable(0f) }
+    // 来源 / 临时刷流切换时的卡片式过渡：
+    // feedExit 0→1 旧卡片向左滑出缩小淡出；feedEnter 1→0 新卡片从右侧滑入放大淡入
+    val feedExit = remember { Animatable(0f) }
+    val feedEnter = remember { Animatable(0f) }
     var feedSwitching by remember { mutableStateOf(false) }
     var feedLoadedOnce by remember { mutableStateOf(false) }
     // M6：下一条播放地址预解析缓存、分 P 选集与当前分 P 序号
@@ -203,13 +208,7 @@ fun FeedScreen(
         if (isLoading) return
         isLoading = true
         try {
-            val list = if (customFeed == CustomFeedSpec.LocalHistory) {
-                // 本地观看记录完全离线：从本机缓存的最近观看元数据按页切片
-                settings.watchedVideos().let { all ->
-                    val from = (page - 1) * 20
-                    if (from >= all.size) emptyList() else all.drop(from).take(20)
-                }
-            } else (customFeed?.let { activeRepository.feedCustom(it, page) }
+            val list = (customFeed?.let { activeRepository.feedCustom(it, page) }
                 ?: activeRepository.feed(source, page)).filter { it.id !in dislikedIds }
             if (reset) {
                 feedItems = list
@@ -244,17 +243,25 @@ fun FeedScreen(
         if (feedLoadedOnce) {
             feedSwitching = true
             try {
-                // 先把旧流淡出，再加载新来源并滚回第一页，最后淡入新内容，避免硬切
-                feedTransition.animateTo(1f, tween(150, easing = IosMotion.Standard))
+                // 卡片式切换：旧流向左滑出并轻微缩小，新流加载后从右侧卡片式滑入放大，避免硬切
+                feedExit.animateTo(1f, tween(210, easing = IosMotion.Accelerate))
                 // 等正在进行的翻页请求结束，避免 reset 被 isLoading 的防抖直接返回
                 var waited = 0
                 while (isLoading && waited < 2_000) {
                     kotlinx.coroutines.delay(40)
                     waited += 40
                 }
+                // 先把新流卡片放到右侧屏幕外（此时旧卡片已完全淡出，不会闪跳），再加载数据
+                feedExit.snapTo(0f)
+                feedEnter.snapTo(1f)
                 loadPage(1, reset = true)
-                feedTransition.animateTo(0f, tween(320, easing = IosMotion.Standard))
+                feedEnter.animateTo(0f, IosMotion.PageSpring)
             } finally {
+                // 切换被取消时复位，避免内容停留在半透明或屏幕外
+                if (feedEnter.value > 0.001f || feedExit.value > 0.001f) {
+                    feedExit.snapTo(0f)
+                    feedEnter.snapTo(0f)
+                }
                 feedSwitching = false
             }
         } else {
@@ -279,6 +286,8 @@ fun FeedScreen(
     var zoom by remember { mutableFloatStateOf(1f) }
     var gestureHint by remember { mutableStateOf<String?>(null) }
     var likedIds by remember { mutableStateOf(emptySet<String>()) }
+    // 本次会话内手动点过赞 / 取消赞的视频：避免稍后返回的 view 统计覆盖本地乐观计数
+    var locallyToggledLikes by remember { mutableStateOf(emptySet<String>()) }
     var showComments by remember { mutableStateOf(false) }
     // 长按下滑锁定的实时进度 0..1，驱动右下角速度按钮的圆环动画
     var lockProgress by remember { mutableFloatStateOf(0f) }
@@ -322,8 +331,18 @@ fun FeedScreen(
             pushFractionState.value < 0.002f &&
                 drawerFractionState.value < 0.002f &&
                 commentFractionState.value < 0.002f &&
-                feedTransition.value < 0.002f &&
+                feedExit.value < 0.002f &&
+                feedEnter.value < 0.002f &&
                 !pagerState.isScrollInProgress
+        }
+    }
+
+    // 点击搜索 / 进入发现页等全屏子页时立即暂停当前视频；子页打开期间若播放器因加载完成
+    // 自动起播也再次暂停，返回刷流后保持暂停态，由用户主动点击播放（不自动续播）
+    LaunchedEffect(showSearch, showDiscover, playbackState) {
+        if (showSearch || showDiscover) {
+            val player = controller.player
+            if (player.isPlaying || player.playWhenReady) player.pause()
         }
     }
 
@@ -370,14 +389,34 @@ fun FeedScreen(
         }
     }
 
-    // 推荐流 item 的 stat 不含 reply，用评论接口给出的总数回填计数
-    fun updateCommentCount(videoId: String, count: Int) {
+    // 推荐流 / 关注流等条目的 stat 不含 reply，用 view 统计接口与评论接口给出的总数回填计数
+    fun updateVideoCounts(videoId: String, commentCount: Int? = null, likeCount: Int? = null) {
         val index = feedItems.indexOfFirst { it.id == videoId }
-        if (index >= 0 && feedItems[index].commentCount != count) {
-            feedItems = feedItems.toMutableList().also {
-                it[index] = it[index].copy(commentCount = count)
-            }
+        if (index < 0) return
+        val old = feedItems[index]
+        val next = old.copy(
+            commentCount = commentCount ?: old.commentCount,
+            likeCount = likeCount ?: old.likeCount
+        )
+        if (next != old) {
+            feedItems = feedItems.toMutableList().also { it[index] = next }
         }
+    }
+
+    // 切到当前视频后用官方 view 接口补全评论数 / 点赞数（免登录），
+    // 让右侧栏计数在打开评论区之前就是真实值，并随之后评论增删实时更新
+    LaunchedEffect(currentVideo?.id, activeRepository) {
+        val video = currentVideo ?: return@LaunchedEffect
+        val stat = try {
+            activeRepository.videoStat(video)
+        } catch (e: Exception) {
+            null
+        } ?: return@LaunchedEffect
+        updateVideoCounts(
+            videoId = video.id,
+            commentCount = stat.reply,
+            likeCount = if (video.id in locallyToggledLikes) null else stat.like.takeIf { it > 0 }
+        )
     }
 
     // 切换视频时恢复原始画面缩放、清除手势提示并回到自动清晰度
@@ -391,7 +430,6 @@ fun FeedScreen(
         danmakuItems = emptyList()
         partCid = 0L
         val v = currentVideo
-        if (v != null && v.bvid.isNotEmpty()) settings.rememberWatched(v)
         pageParts = if (v != null && v.bvid.isNotEmpty()) {
             try { activeRepository.pageList(v) } catch (e: Exception) { emptyList() }
         } else emptyList()
@@ -506,7 +544,7 @@ fun FeedScreen(
         }
     }
 
-    /** 点赞 / 取消点赞：右侧栏与「更多」面板共用同一套乐观更新逻辑。 */
+    /** 点赞 / 取消点赞：右侧栏与「更多」面板共用同一套乐观更新逻辑（计数来自服务端 stat）。 */
     fun toggleLike() {
         val video = currentVideo ?: return
         val nextLiked = !likedIds.contains(video.id)
@@ -519,6 +557,8 @@ fun FeedScreen(
             interaction = interaction.copy(liked = !nextLiked)
             return
         }
+        locallyToggledLikes = locallyToggledLikes + video.id
+        updateVideoCounts(video.id, likeCount = (video.likeCount + if (nextLiked) 1 else -1).coerceAtLeast(0))
         scope.launch {
             try {
                 activeRepository.like(video, nextLiked)
@@ -526,6 +566,8 @@ fun FeedScreen(
             } catch (e: Exception) {
                 likedIds = if (nextLiked) likedIds - video.id else likedIds + video.id
                 interaction = interaction.copy(liked = !nextLiked)
+                // 回滚乐观更新：恢复点赞前的计数
+                updateVideoCounts(video.id, likeCount = video.likeCount)
                 notice = e.message ?: "点赞失败"
             }
         }
@@ -548,15 +590,38 @@ fun FeedScreen(
         }
     }
 
-    // M6 观看进度：每 10s 存一次本地续播位置，并在登录态下上报官方历史
+    // 观看进度：每 10s 保存本地续播位置，并向官方历史接口上报进度；
+    // 切条 / 离开当前视频时补报一次，保证「历史记录」与官方历史保持同步（不再维护本地观看记录列表）
     LaunchedEffect(currentVideo?.id) {
-        while (true) {
-            kotlinx.coroutines.delay(10_000L)
-            val video = currentVideo ?: break
+        val video = currentVideo ?: return@LaunchedEffect
+        try {
+            while (true) {
+                kotlinx.coroutines.delay(10_000L)
+                val positionMs = controller.player.currentPosition
+                if (positionMs <= 0L) continue
+                if (video.bvid.isNotEmpty()) settings.saveProgress(video.bvid, positionMs)
+                try { activeRepository.reportHistory(video, positionMs / 1000L) } catch (_: Exception) { }
+            }
+        } finally {
             val positionMs = controller.player.currentPosition
-            if (positionMs <= 0L) continue
-            settings.saveProgress(video.bvid, positionMs)
-            try { activeRepository.reportHistory(video, positionMs / 1000L) } catch (e: Exception) { }
+            if (positionMs > 0L) {
+                if (video.bvid.isNotEmpty()) settings.saveProgress(video.bvid, positionMs)
+                withContext(NonCancellable) {
+                    try { activeRepository.reportHistory(video, positionMs / 1000L) } catch (_: Exception) { }
+                }
+            }
+        }
+    }
+
+    // 暂停 / 播完时立即同步一次官方历史进度，避免未满 10s 就切走导致历史记录不同步
+    LaunchedEffect(playbackState, currentVideo?.id) {
+        val video = currentVideo ?: return@LaunchedEffect
+        if (playbackState is PlaybackState.Paused || playbackState is PlaybackState.Ended) {
+            val positionMs = controller.player.currentPosition
+            if (positionMs > 0L) {
+                if (video.bvid.isNotEmpty()) settings.saveProgress(video.bvid, positionMs)
+                try { activeRepository.reportHistory(video, positionMs / 1000L) } catch (_: Exception) { }
+            }
         }
     }
 
@@ -685,6 +750,20 @@ fun FeedScreen(
         val drawerFraction by drawerFractionState
         val commentFraction by commentFractionState
 
+        // 当前视频按真实宽高比在屏幕内的 fit 尺寸：横屏占满宽度居中，竖屏尽量大且不拉伸
+        val videoAspect = if (videoSize.width > 0 && videoSize.height > 0) {
+            (videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height)
+                .coerceIn(0.3f, 4f)
+        } else {
+            16f / 9f
+        }
+        val fitWidth = minOf(w, h * videoAspect)
+        val fitHeight = fitWidth / videoAspect
+        // 评论区展开排版：面板顶边与视频底边贴合；较高视频由评论面板覆盖视频下方一部分
+        val commentLayout = remember(w, h, videoAspect) {
+            computeCommentLayout(w.value, h.value, videoAspect)
+        }
+
         // 播放页手势层：横向分区——单击暂停，双击左 1/4 快退 / 右 1/4 快进 / 中间 2/4 评论，
         // 长按左右 1/3 倍速（下滑锁定），中间 1/3 长按预留功能面板
         val gestureModifier = Modifier.playerGestures(
@@ -757,15 +836,23 @@ fun FeedScreen(
             state = pagerState,
             modifier = Modifier
                 .fillMaxSize()
-                // 推荐 / 关注 / 热门切换时整页淡出淡入并伴随轻微缩放位移，替代硬切
+                // 推荐 / 关注 / 热门切换为抖音式卡片切换：旧卡片向左滑出缩小淡出，
+                // 新卡片从右侧滑入放大淡入（进行中才开启圆角裁切，静止时零离屏开销）
                 .graphicsLayer {
-                    val t = feedTransition.value
+                    val tExit = feedExit.value
+                    val tEnter = feedEnter.value
+                    val t = maxOf(tExit, tEnter)
                     if (t > 0.001f) {
-                        alpha = 1f - t
-                        val s = 1f - 0.04f * t
+                        alpha = ((1f - tExit) * (1f - tEnter)).coerceIn(0f, 1f)
+                        val s = 1f - 0.10f * t
                         scaleX = s
                         scaleY = s
-                        translationY = 14.dp.toPx() * t
+                        translationX = size.width * 0.30f * (tEnter - tExit)
+                        shape = RoundedCornerShape(28.dp)
+                        clip = true
+                    } else {
+                        shape = RectangleShape
+                        clip = false
                     }
                 }
         ) { page ->
@@ -803,32 +890,15 @@ fun FeedScreen(
                 ) {
                     // 单例 PlayerView 只在当前稳定页组合；PiP 时改由最上层小窗专用容器承载
                     if (page == pagerState.settledPage && !pipMode) {
-                        // 按真实宽高比在屏幕内 fit：横屏占满宽度并居中，竖屏尽量大且保持比例不拉伸
-                        val videoAspect = if (videoSize.width > 0 && videoSize.height > 0) {
-                            (videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height)
-                                .coerceIn(0.3f, 4f)
-                        } else {
-                            16f / 9f
-                        }
-                        val fitWidth = minOf(w, h * videoAspect)
-                        val fitHeight = fitWidth / videoAspect
-                        // 评论区展开时视频画面收缩并整体上移到屏幕上方 40% 区域，
-                        // 与下方 60% 评论区同屏共存（抖音式上下分屏）
-                        val screenHeightPx = with(density) { h.toPx() }
-                        val topAreaPx = screenHeightPx * (1f - CommentSheetHeightFraction)
-                        val fitHeightPx = with(density) { fitHeight.toPx() }.coerceAtLeast(1f)
-                        val commentShrinkScale = (topAreaPx / fitHeightPx).coerceAtMost(1f)
-                        val commentLiftPx = topAreaPx * 0.5f - screenHeightPx * 0.5f
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
+                                    // 评论区展开时视频上移：底边贴合面板顶边；高视频保持原尺寸，
+                                    // 下方由不透明评论面板自然覆盖，不再把视频缩成小块
                                     val f = commentFraction
                                     if (f > 0.001f) {
-                                        val s = 1f + (commentShrinkScale - 1f) * f
-                                        scaleX = s
-                                        scaleY = s
-                                        translationY = commentLiftPx * f
+                                        translationY = size.height * commentLayout.videoLiftFraction * f
                                     }
                                 }
                         ) {
@@ -1063,7 +1133,7 @@ fun FeedScreen(
                                 modifier = Modifier.size(controlSize)
                             ) {
                                 Icon(
-                                    imageVector = if (liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                    imageVector = if (liked) AppIcons.HeartFilled else AppIcons.HeartOutline,
                                     contentDescription = "点赞",
                                     tint = if (liked) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
                                     modifier = Modifier.size(iconSize)
@@ -1071,8 +1141,9 @@ fun FeedScreen(
                             }
                             Spacer(Modifier.height(countGap))
                             Box(modifier = Modifier.height(countSlotHeight), contentAlignment = Alignment.Center) {
+                                // 计数直接取服务端 stat（view 接口已补全并在点赞 / 取消时乐观更新），不再叠加 liked 偏移
                                 Text(
-                                    text = formatCount(currentVideo.likeCount + if (liked) 1 else 0),
+                                    text = formatCount(currentVideo.likeCount),
                                     style = countStyle
                                 )
                             }
@@ -1089,7 +1160,7 @@ fun FeedScreen(
                                 modifier = Modifier.size(controlSize)
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Comment,
+                                    imageVector = AppIcons.Comment,
                                     contentDescription = "评论",
                                     tint = BiliFlowTokens.TextPrimary,
                                     modifier = Modifier.size(iconSize)
@@ -1369,7 +1440,7 @@ fun FeedScreen(
                 modifier = Modifier.size(controlSize)
             ) {
                 Icon(
-                    imageVector = if (customFeed != null) Icons.AutoMirrored.Filled.ArrowBack else Icons.Filled.Menu,
+                    imageVector = if (customFeed != null) Icons.AutoMirrored.Filled.ArrowBack else AppIcons.Menu,
                     contentDescription = if (customFeed != null) "返回" else "菜单",
                     tint = BiliFlowTokens.TextPrimary,
                     modifier = Modifier.size(iconSize)
@@ -1389,50 +1460,89 @@ fun FeedScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-            } else Row(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
+            } else Box(
+                modifier = Modifier.weight(1f).height(optionHeight),
+                contentAlignment = Alignment.Center
             ) {
-                FeedSource.entries.forEach { option ->
-                    val selected = option == source
-                    val label: @Composable () -> Unit = {
-                        Text(
-                            text = option.label,
-                            color = if (selected) BiliFlowTokens.TextPrimary else BiliFlowTokens.TextMuted,
-                            fontSize = controlTextSize,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                            textAlign = TextAlign.Center
-                        )
+                // 抖音式来源标签：透明玻璃胶囊在选中项之间弹簧滑动，文字颜色平滑过渡；
+                // 每个标签仍需点击切换，切换进行中忽略重复点击（防重入）
+                val tabs = FeedSource.entries
+                var containerLeft by remember { mutableFloatStateOf(0f) }
+                var tabBounds by remember { mutableStateOf(List(tabs.size) { Rect.Zero }) }
+                val selectedIndex = tabs.indexOf(source).coerceIn(0, tabs.size - 1)
+                val target = tabBounds[selectedIndex]
+                val pillLeft = remember { Animatable(0f) }
+                val pillWidth = remember { Animatable(0f) }
+                LaunchedEffect(target, selectedIndex) {
+                    if (target.width > 0f) {
+                        if (pillWidth.value <= 0f) {
+                            pillLeft.snapTo(target.left)
+                            pillWidth.snapTo(target.width)
+                        } else {
+                            coroutineScope {
+                                launch { pillLeft.animateTo(target.left, IosMotion.TabSpring) }
+                                launch { pillWidth.animateTo(target.width, IosMotion.TabSpring) }
+                            }
+                        }
                     }
-                    if (selected) {
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned { containerLeft = it.boundsInRoot().left }
+                ) {
+                    if (target.width > 0f) {
                         LiquidGlassSurface(
                             shape = RoundedCornerShape(BiliFlowTokens.Capsule),
-                            // 选中项仍保留独立玻璃背景，但只用正常透明玻璃，不做红色高亮
-                            // 消费点击，避免穿透到播放器手势层误触发暂停
-                            onClick = { },
-                            modifier = Modifier.height(optionHeight)
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = optionPaddingH),
-                                contentAlignment = Alignment.Center
-                            ) { label() }
-                        }
-                    } else {
-                        // 未选中项只有文字，高度与内边距和选中项完全一致避免切换跳动
-                        Box(
                             modifier = Modifier
-                                .height(optionHeight)
-                                .clip(RoundedCornerShape(BiliFlowTokens.Capsule))
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) {
-                                    if (!feedSwitching) source = option
+                                .align(Alignment.CenterStart)
+                                .offset {
+                                    IntOffset((pillLeft.value - containerLeft).roundToInt(), 0)
                                 }
-                                .padding(horizontal = optionPaddingH),
-                            contentAlignment = Alignment.Center
-                        ) { label() }
+                                .height(optionHeight)
+                                .width(with(density) { pillWidth.value.toDp() })
+                        ) { }
+                    }
+                    Row(
+                        modifier = Modifier.align(Alignment.Center),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        tabs.forEachIndexed { index, option ->
+                            val selected = option == source
+                            val textColor by animateColorAsState(
+                                targetValue = if (selected) BiliFlowTokens.TextPrimary
+                                else BiliFlowTokens.TextMuted,
+                                animationSpec = tween(180, easing = IosMotion.Standard),
+                                label = "tabTextColor"
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .height(optionHeight)
+                                    .clip(RoundedCornerShape(BiliFlowTokens.Capsule))
+                                    .onGloballyPositioned { coords ->
+                                        val rect = coords.boundsInRoot()
+                                        if (tabBounds[index] != rect) {
+                                            tabBounds = tabBounds.toMutableList().also { it[index] = rect }
+                                        }
+                                    }
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {
+                                        if (!feedSwitching && option != source) source = option
+                                    }
+                                    .padding(horizontal = optionPaddingH),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = option.label,
+                                    color = textColor,
+                                    fontSize = controlTextSize,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1445,7 +1555,7 @@ fun FeedScreen(
                 modifier = Modifier.size(controlSize)
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Search,
+                    imageVector = AppIcons.Search,
                     contentDescription = "搜索",
                     tint = BiliFlowTokens.TextPrimary,
                     modifier = Modifier.size(iconSize)
@@ -1490,7 +1600,7 @@ fun FeedScreen(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .zIndex(1f)
-                    .graphicsLayer { alpha = feedTransition.value }
+                    .graphicsLayer { alpha = maxOf(feedExit.value, feedEnter.value) }
             ) {
                 Box(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
                     LoadingDots()
@@ -1506,16 +1616,17 @@ fun FeedScreen(
             }
         }
 
-        // 评论区：抖音式 60% 高度面板（底部上滑 / 遮罩淡入 / 可下拉关闭），展开时视频缩小上移保留上方画面
+        // 评论区：面板顶边贴合视频底边（高视频覆盖画面下方一部分），列表滑到顶可继续下拉关闭
         if (currentVideo != null) {
             CommentSheet(
                 video = currentVideo,
                 repository = activeRepository,
                 ownMid = credentials.mid(),
                 visible = showComments,
+                heightFraction = commentLayout.sheetHeightFraction,
                 onDismiss = { showComments = false },
                 onNotice = { notice = it },
-                onCountLoaded = { updateCommentCount(currentVideo.id, it) },
+                onCountLoaded = { updateVideoCounts(currentVideo.id, commentCount = it) },
                 onOpenLogin = { showAccountSheet = true }
             )
         }
@@ -1714,12 +1825,6 @@ fun FeedScreen(
                 showAccountSheet = true
             },
             onOpenDiscover = { showDiscover = true },
-            onSelectSource = { selected ->
-                if (!feedSwitching) {
-                    customFeed = null
-                    source = selected
-                }
-            },
             onSelectCustomFeed = { spec -> customFeed = spec },
             onSettingsChanged = {
                 autoPlayNext = settings.autoPlayNext

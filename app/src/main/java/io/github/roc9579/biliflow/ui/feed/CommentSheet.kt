@@ -15,6 +15,11 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -44,10 +49,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -93,6 +96,7 @@ import coil3.compose.AsyncImage
 import io.github.roc9579.biliflow.data.FeedRepository
 import io.github.roc9579.biliflow.data.model.CommentItem
 import io.github.roc9579.biliflow.data.model.VideoItem
+import io.github.roc9579.biliflow.ui.components.AppIcons
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 import io.github.roc9579.biliflow.ui.theme.IosMotion
 import io.github.roc9579.biliflow.ui.theme.IosSheetShape
@@ -104,8 +108,47 @@ private val Emojis = listOf(
     "🤔", "😅", "🥺", "👏", "🙏", "[doge]", "[笑哭]", "[打call]"
 )
 
-/** 评论区面板占屏高比例：比旧版 86% 更矮，上方保留 40% 视频画面（抖音式上下分屏）。 */
-internal const val CommentSheetHeightFraction = 0.60f
+/** 评论区面板高度比例范围：默认贴合视频底边，高视频时保留最小高度并由面板覆盖画面下方。 */
+internal const val CommentSheetMinHeightFraction = 0.52f
+internal const val CommentSheetMaxHeightFraction = 0.70f
+
+/** 评论区展开后的排版结果：面板占屏高比例 + 视频中心相对屏幕中心的位移比例（负值向上）。 */
+internal data class CommentLayout(
+    val sheetHeightFraction: Float,
+    val videoLiftFraction: Float
+)
+
+/**
+ * 抖音式评论展开排版：
+ * - 面板顶边尽量与视频底边贴合（视频底边 = 面板顶边）；
+ * - 高视频（如竖屏）放不进上方区域时不再把视频缩得很小，而是让视频保持原尺寸上移，
+ *   由不透明评论面板覆盖视频下方一部分；
+ * - 面板高度限制在 [minSheetFraction, maxSheetFraction] 之间，横屏视频不会把评论压得过矮。
+ */
+internal fun computeCommentLayout(
+    screenWidth: Float,
+    screenHeight: Float,
+    videoAspect: Float,
+    topInsetFraction: Float = 0.05f,
+    minSheetFraction: Float = CommentSheetMinHeightFraction,
+    maxSheetFraction: Float = CommentSheetMaxHeightFraction
+): CommentLayout {
+    if (screenWidth <= 0f || screenHeight <= 0f) return CommentLayout(minSheetFraction, 0f)
+    val aspect = videoAspect.coerceIn(0.3f, 4f)
+    val fitWidth = minOf(screenWidth, screenHeight * aspect)
+    val fitHeight = fitWidth / aspect
+    val topInset = screenHeight * topInsetFraction
+    val sheetHeight = (screenHeight - topInset - fitHeight)
+        .coerceIn(screenHeight * minSheetFraction, screenHeight * maxSheetFraction)
+    val sheetTop = screenHeight - sheetHeight
+    // 视频放得下时底边贴着面板顶边；放不下时顶边停在安全区内，下方由评论区覆盖
+    val videoTop = if (fitHeight <= sheetTop - topInset) sheetTop - fitHeight else topInset
+    val lift = videoTop + fitHeight * 0.5f - screenHeight * 0.5f
+    return CommentLayout(
+        sheetHeightFraction = sheetHeight / screenHeight,
+        videoLiftFraction = lift / screenHeight
+    )
+}
 
 /** 抖音式评论区配色：近黑蓝底、纯白正文、灰蓝辅助信息，点赞沿用 B 站粉。 */
 private val CommentBackground = Color(0xFF161823)
@@ -115,11 +158,12 @@ private val CommentDivider = Color.White.copy(alpha = 0.07f)
 
 /**
  * 抖音式评论面板：
- * - 底部 60% 高度圆角面板 + 遮罩淡入 + spring 上滑，支持下拉关闭；展开时上方保留视频画面并缩小上移
+ * - 面板顶边与视频底边贴合（由 [computeCommentLayout] 计算高度比例），高视频允许覆盖画面下方；
+ *   带 spring 上滑 + 遮罩淡入，支持手柄 / 顶部栏 / 列表滑到第一条后继续下拉关闭
  * - 顶部居中「X 条评论」+ 左侧最热 / 最新切换 + 右侧关闭
  * - 主楼展示头像 / 昵称 / 正文 / 时间 / 回复 / 点赞（点赞带弹跳），3 条楼中楼预览，
  *   「展开 N 条回复」按页加载更多；回复任意一条自动定位正确的 root / parent
- * - 长按评论复制内容并触感反馈；自己的评论支持删除
+ * - 长按评论复制内容并触感反馈；自己的评论支持删除；评论总数变化实时回传刷流页
  * - 底部固定输入条：回复目标提示、表情面板、发送按钮，支持键盘 Send 快捷发送
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
@@ -129,6 +173,7 @@ fun CommentSheet(
     repository: FeedRepository,
     ownMid: Long = 0L,
     visible: Boolean,
+    heightFraction: Float = CommentSheetMinHeightFraction,
     onDismiss: () -> Unit,
     onNotice: (String) -> Unit,
     onCountLoaded: (Int) -> Unit,
@@ -171,7 +216,7 @@ fun CommentSheet(
     val dragRaw = remember { mutableFloatStateOf(0f) }
     val dragThresholdPx = with(LocalDensity.current) { 96.dp.toPx() }
     val sheetHeightPx = with(LocalDensity.current) {
-        (LocalConfiguration.current.screenHeightDp * CommentSheetHeightFraction).dp.toPx()
+        (LocalConfiguration.current.screenHeightDp * heightFraction).dp.toPx().coerceAtLeast(1f)
     }
 
     fun dismissSheet() {
@@ -211,6 +256,57 @@ fun CommentSheet(
         }
     }
 
+    fun reportCount(nextTotal: Int) {
+        totalCount = nextTotal
+        onCountLoaded(nextTotal)
+    }
+
+    /**
+     * 列表滚到第一条（顶部）后继续下拉：把剩余的向下滑动量交给面板整体位移，
+     * 松手按动量投射关闭或回弹，解决「滑到第一条后拉不动面板」的问题。
+     * 面板已被拉下一段距离时，向上滑动优先把面板推回原位，再交还给列表滚动。
+     */
+    val sheetNestedScroll = remember(sheetHeightPx, dragThresholdPx, visible) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!visible) return Offset.Zero
+                val raw = dragRaw.floatValue
+                if (available.y < 0f && raw > 0f) {
+                    val next = (raw + available.y).coerceAtLeast(0f)
+                    dragRaw.floatValue = next
+                    scope.launch { dragOffset.snapTo(next) }
+                    return Offset(0f, next - raw)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (!visible) return Offset.Zero
+                if (available.y > 0f) {
+                    val next = (dragRaw.floatValue + available.y).coerceAtMost(sheetHeightPx)
+                    dragRaw.floatValue = next
+                    scope.launch { dragOffset.snapTo(next) }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (!visible) return Velocity.Zero
+                val atTop = !listState.canScrollBackward
+                if (dragRaw.floatValue > 0f || (atTop && available.y > 0f)) {
+                    settleSheetDrag(available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
     fun requireLogin(): Boolean {
         if (repository.isLoggedIn) return true
         onNotice("登录后才能使用该功能")
@@ -245,10 +341,9 @@ fun CommentSheet(
         try {
             val first = repository.comments(video, 1, sort)
             comments = first.comments
-            totalCount = first.totalCount
             hasMore = first.hasMore
             page = 1
-            onCountLoaded(first.totalCount ?: first.comments.size)
+            reportCount(first.totalCount ?: first.comments.size)
         } catch (e: Exception) {
             val message = e.message ?: "评论加载失败"
             if (comments.isEmpty()) error = message else moreError = message
@@ -286,7 +381,7 @@ fun CommentSheet(
                 comments = (comments + next.comments).distinctBy { it.id }
                 page = nextPage
                 hasMore = next.hasMore
-                totalCount = next.totalCount ?: totalCount
+                next.totalCount?.let { reportCount(it) }
             } catch (e: Exception) {
                 moreError = e.message ?: "加载更多评论失败"
             } finally {
@@ -330,7 +425,8 @@ fun CommentSheet(
         }
         scope.launch {
             try {
-                repository.commentAction(video, comment.id, if (nextLiked) 1 else 2)
+                // 官方接口约定：action = 1 点赞、0 取消点赞
+                repository.commentAction(video, comment.id, if (nextLiked) 1 else 0)
             } catch (e: Exception) {
                 comments = prevComments
                 expandedReplies = prevExpanded
@@ -347,8 +443,7 @@ fun CommentSheet(
         if (rootId == null) {
             comments = comments.filter { it.id != target.id }
             val nextTotal = ((totalCount ?: comments.size + 1) - 1).coerceAtLeast(0)
-            totalCount = nextTotal
-            onCountLoaded(nextTotal)
+            reportCount(nextTotal)
         } else {
             comments = comments.map { c ->
                 when {
@@ -363,6 +458,9 @@ fun CommentSheet(
                 }
             }.filterNotNull()
             expandedReplies = expandedReplies.mapValues { (_, list) -> list.filter { it.id != target.id } }
+            // 楼中楼同样计入视频评论总数，删除后同步回传
+            val nextTotal = ((totalCount ?: (comments.size + 1)) - 1).coerceAtLeast(0)
+            reportCount(nextTotal)
         }
         scope.launch {
             try {
@@ -371,7 +469,7 @@ fun CommentSheet(
             } catch (e: Exception) {
                 comments = prevComments
                 expandedReplies = prevExpanded
-                totalCount = prevTotal
+                reportCount(prevTotal ?: comments.size)
                 onNotice(e.message ?: "删除失败")
             }
         }
@@ -454,11 +552,11 @@ fun CommentSheet(
                     comments = comments.map {
                         if (it.id == rootId) it.copy(replyCount = it.replyCount + 1) else it
                     }
+                    reportCount((totalCount ?: comments.size) + 1)
                 } else {
                     comments = listOf(inserted) + comments
                     val nextTotal = (totalCount ?: comments.size - 1) + 1
-                    totalCount = nextTotal
-                    onCountLoaded(nextTotal)
+                    reportCount(nextTotal)
                     listState.animateScrollToItem(0)
                 }
             } catch (e: Exception) {
@@ -506,7 +604,7 @@ fun CommentSheet(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .fillMaxHeight(CommentSheetHeightFraction)
+                .fillMaxHeight(heightFraction)
         ) {
             Box(
                 modifier = Modifier
@@ -518,21 +616,24 @@ fun CommentSheet(
                         .fillMaxSize()
                         .clip(IosSheetShape)
                         .background(CommentBackground)
+                        // 列表滚动与面板下拉联动：滚到第一条后继续下拉即可拖动并关闭面板
+                        .nestedScroll(sheetNestedScroll)
                 ) {
                     // 下拉手柄（可拖动关闭）
+                    val handleDragModifier = Modifier.draggable(
+                        state = dragState,
+                        orientation = Orientation.Vertical,
+                        onDragStarted = {
+                            dragRaw.floatValue = dragOffset.value
+                            scope.launch { dragOffset.stop() }
+                        },
+                        onDragStopped = { velocity -> settleSheetDrag(velocity) }
+                    )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(26.dp)
-                            .draggable(
-                                state = dragState,
-                                orientation = Orientation.Vertical,
-                                onDragStarted = {
-                                    dragRaw.floatValue = dragOffset.value
-                                    scope.launch { dragOffset.stop() }
-                                },
-                                onDragStopped = { velocity -> settleSheetDrag(velocity) }
-                            ),
+                            .then(handleDragModifier),
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
@@ -543,11 +644,12 @@ fun CommentSheet(
                         )
                     }
 
-                    // 顶部栏：排序胶囊 / 居中标题 / 关闭
+                    // 顶部栏：排序胶囊 / 居中标题 / 关闭（整栏同样支持下拉关闭）
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(46.dp)
+                            .then(handleDragModifier)
                             .padding(horizontal = 12.dp)
                     ) {
                         Row(
@@ -1238,7 +1340,7 @@ private fun LikeButton(
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = if (liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                imageVector = if (liked) AppIcons.HeartFilled else AppIcons.HeartOutline,
                 contentDescription = if (liked) "取消点赞" else "点赞",
                 tint = if (liked) BiliFlowTokens.BiliPink else CommentMuted,
                 modifier = Modifier

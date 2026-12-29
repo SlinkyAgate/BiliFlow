@@ -12,6 +12,7 @@ import io.github.roc9579.biliflow.data.model.PlayStreams
 import io.github.roc9579.biliflow.data.model.SearchResult
 import io.github.roc9579.biliflow.data.model.VideoDetail
 import io.github.roc9579.biliflow.data.model.VideoItem
+import io.github.roc9579.biliflow.data.model.VideoStat
 
 /**
  * 可插拔数据源抽象：把「内容从哪来、如何鉴权」与「怎么刷」隔离。
@@ -31,7 +32,7 @@ interface FeedRepository {
     /** 楼中楼回复列表。 */
     suspend fun commentReplies(video: VideoItem, rootId: String, page: Int = 1): CommentPage = CommentPage(emptyList())
 
-    /** 评论点赞 / 点踩：action = 1 点赞、2 取消点赞。 */
+    /** 评论点赞 / 取消点赞：action = 1 点赞、0 取消点赞（官方 /x/v2/reply/action 参数约定）。 */
     suspend fun commentAction(video: VideoItem, rpid: String, action: Int): Boolean = false
 
     /** 删除自己的评论。 */
@@ -71,6 +72,12 @@ interface FeedRepository {
     // ---------- M5 互动与详情 ----------
     /** 视频详情（简介 / 统计 / 分 P / 发布时间 / 分区）。 */
     suspend fun videoDetail(video: VideoItem): VideoDetail? = null
+
+    /**
+     * 视频公开统计（播放 / 弹幕 / 评论 / 点赞等，来自 /x/web-interface/view，免登录）。
+     * 推荐 / 关注流条目的 stat 不含评论数，刷流页用它补全并实时刷新评论数与点赞数。
+     */
+    suspend fun videoStat(video: VideoItem): VideoStat? = null
 
     /** 视频背景音乐名称（来自官方 tag 接口的 bgm 标签）；无 BGM 或接口失败时为 null。 */
     suspend fun videoBgm(video: VideoItem): String? = null

@@ -63,7 +63,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
-import io.github.roc9579.biliflow.data.FeedSource
 import io.github.roc9579.biliflow.data.SettingsStore
 import io.github.roc9579.biliflow.data.model.CustomFeedSpec
 import io.github.roc9579.biliflow.data.remote.AccountProfile
@@ -73,8 +72,9 @@ import io.github.roc9579.biliflow.ui.theme.IosMotion
 private enum class DrawerPage { Menu, Settings, About }
 
 /**
- * 左侧抽屉：账号卡 + 个人内容入口 + 设置 + 关于。
+ * 左侧抽屉：账号卡 + 发现 / 官方历史与个人内容入口 + 设置 + 关于。
  * 与抖音 / B 站侧边栏一致：点遮罩收起，抽屉内可继续进入设置与关于子页。
+ * 关注流只在顶栏「关注」切换，不再在抽屉重复入口；观看记录只保留与官方同步的「历史记录」。
  */
 @Composable
 fun DrawerSheet(
@@ -85,7 +85,6 @@ fun DrawerSheet(
     onDismiss: () -> Unit,
     onOpenAccount: () -> Unit,
     onOpenDiscover: () -> Unit,
-    onSelectSource: (FeedSource) -> Unit,
     onSelectCustomFeed: (CustomFeedSpec) -> Unit,
     onSettingsChanged: () -> Unit
 ) {
@@ -161,7 +160,6 @@ fun DrawerSheet(
                                     onDismiss()
                                     onOpenDiscover()
                                 },
-                                onSelectSource = onSelectSource,
                                 onSelectCustomFeed = onSelectCustomFeed,
                                 onOpenSettings = { page = DrawerPage.Settings },
                                 onOpenAbout = { page = DrawerPage.About }
@@ -191,7 +189,6 @@ private fun MenuPage(
     onDismiss: () -> Unit,
     onOpenAccount: () -> Unit,
     onOpenDiscover: () -> Unit,
-    onSelectSource: (FeedSource) -> Unit,
     onSelectCustomFeed: (CustomFeedSpec) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit
@@ -265,17 +262,9 @@ private fun MenuPage(
         onOpenDiscover()
     }
     DrawerItem(
-        icon = Icons.Filled.Star,
-        title = "我的关注",
-        subtitle = "按官方动态顺序浏览已关注 UP 主"
-    ) {
-        onDismiss()
-        onSelectSource(FeedSource.FOLLOWING)
-    }
-    DrawerItem(
         icon = Icons.Filled.History,
         title = "历史记录",
-        subtitle = "账号观看历史（需登录）"
+        subtitle = "官方观看历史，与 B 站账号实时同步（需登录）"
     ) {
         onDismiss()
         onSelectCustomFeed(CustomFeedSpec.History)
@@ -295,14 +284,6 @@ private fun MenuPage(
     ) {
         onDismiss()
         onSelectCustomFeed(CustomFeedSpec.Favorites)
-    }
-    DrawerItem(
-        icon = Icons.Filled.History,
-        title = "本地观看记录",
-        subtitle = "本机缓存的最近观看，离线可刷"
-    ) {
-        onDismiss()
-        onSelectCustomFeed(CustomFeedSpec.LocalHistory)
     }
 
     Spacer(Modifier.height(12.dp))
@@ -600,7 +581,7 @@ private fun SettingSwitchRow(
 private fun AboutPage(onBack: () -> Unit) {
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         SubPageHeader("关于 BiliFlow", onBack)
-        Text("版本 0.8.0 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
+        Text("版本 0.9.0 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
         Spacer(Modifier.height(12.dp))
         AboutBlock(
             "非官方声明",

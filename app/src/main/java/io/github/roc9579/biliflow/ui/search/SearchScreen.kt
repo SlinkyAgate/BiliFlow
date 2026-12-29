@@ -33,7 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Search
+import io.github.roc9579.biliflow.ui.components.AppIcons
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -329,7 +329,7 @@ private fun IdleContent(
                         .padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Filled.Search, null, tint = BiliFlowTokens.TextMuted, modifier = Modifier.size(16.dp))
+                    Icon(AppIcons.Search, null, tint = BiliFlowTokens.TextMuted, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(10.dp))
                     Text(keyword, color = BiliFlowTokens.TextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
                     Text(
@@ -406,7 +406,7 @@ private fun SuggestContent(suggestions: List<String>, query: String, onPick: (St
                     .padding(vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Filled.Search, null, tint = BiliFlowTokens.TextMuted, modifier = Modifier.size(16.dp))
+                Icon(AppIcons.Search, null, tint = BiliFlowTokens.TextMuted, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(10.dp))
                 Text(text, color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
             }

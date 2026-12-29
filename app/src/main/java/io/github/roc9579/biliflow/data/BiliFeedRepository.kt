@@ -59,17 +59,26 @@ class BiliFeedRepository(
         return parseList(json.optJSONObject("data")?.optJSONArray("list"))
     }
 
-    /** 推荐流的翻页起点偏移，「换一批」时前移，让官方接着返回新一批内容。 */
-    private var recommendSeed = 0
+    /**
+     * 推荐流请求序号：与官方页面一致，每次请求递增 1 并同时写入 fresh_idx / fresh_idx_1h
+     * （官方把 fresh_idx 当作刷新序号而非条目偏移），服务端据此返回下一批推荐；
+     * 「换一批」等再次请求也自然递增，不需要额外偏移。
+     */
+    private var recommendFreshIdx = 0
 
     private suspend fun recommend(page: Int, pageSize: Int): List<VideoItem> {
-        val idx = page * pageSize + recommendSeed
+        recommendFreshIdx += 1
+        val idx = recommendFreshIdx
         val params = mapOf(
             "ps" to pageSize.toString(),
             "fresh_type" to "4",
             "feed_version" to "V8",
             "fresh_idx" to idx.toString(),
-            "fresh_idx_1h" to idx.toString()
+            "fresh_idx_1h" to idx.toString(),
+            "homepage_ver" to "1",
+            "y_num" to "5",
+            "brush" to "0",
+            "web_location" to "1430650"
         )
         val json = api.getSigned(BiliEndpoints.RCMD, signer.signQuery(params))
         return parseList(json.optJSONObject("data")?.optJSONArray("item"))
@@ -625,6 +634,20 @@ class BiliFeedRepository(
         )
     }
 
+    override suspend fun videoStat(video: VideoItem): VideoStat? {
+        if (video.bvid.isEmpty()) return null
+        val stat = view(video.bvid)?.optJSONObject("stat") ?: return null
+        return VideoStat(
+            view = stat.optInt("view", 0),
+            danmaku = stat.optInt("danmaku", 0),
+            reply = stat.optInt("reply", 0),
+            favorite = stat.optInt("favorite", 0),
+            coin = stat.optInt("coin", 0),
+            share = stat.optInt("share", 0),
+            like = stat.optInt("like", 0)
+        )
+    }
+
     override suspend fun videoBgm(video: VideoItem): String? {
         if (video.bvid.isEmpty()) return null
         val cid = if (video.cid > 0L) video.cid else view(video.bvid)?.optLong("cid") ?: 0L
@@ -804,7 +827,7 @@ class BiliFeedRepository(
     }
 
     override suspend fun refreshFeed(): Boolean {
-        recommendSeed += 60
+        // 推荐流下一次请求会自动递增 fresh_idx 取新一批；关注流重置游标从最新动态开始
         followingOffset = null
         followingHasMore = true
         return true
@@ -840,8 +863,6 @@ class BiliFeedRepository(
             CustomFeedSpec.Favorites -> favorites(page, pageSize)
             is CustomFeedSpec.Related -> related(VideoItem(id = spec.bvid, bvid = spec.bvid))
             is CustomFeedSpec.Discover -> discover(spec, page, pageSize)
-            // 本地观看记录由 UI 直接构造，不经过网络数据源
-            CustomFeedSpec.LocalHistory -> emptyList()
         }
     }
 

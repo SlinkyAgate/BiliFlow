@@ -2,16 +2,19 @@ package io.github.roc9579.biliflow.data
 
 import android.content.Context
 import androidx.compose.runtime.mutableIntStateOf
-import io.github.roc9579.biliflow.data.model.VideoItem
-import org.json.JSONArray
-import org.json.JSONObject
 
 /**
- * 本地偏好设置：只保存展示与播放偏好、搜索历史，不含任何账号凭据，不上传。
+ * 本地偏好设置：只保存展示与播放偏好、播放续播进度与搜索历史，不含任何账号凭据，不上传。
+ * 观看记录统一由官方历史接口维护，本机只保留用于续播的播放位置（非历史列表）。
  */
 class SettingsStore(context: Context) {
     private val prefs = context.applicationContext
         .getSharedPreferences("biliflow_settings", Context.MODE_PRIVATE)
+
+    init {
+        // 旧版本曾在本机缓存「本地观看记录」元数据；该功能已移除，顺手清理遗留数据
+        prefs.edit().remove(KEY_LEGACY_WATCHED).apply()
+    }
 
     /** 偏好变更版本号：Compose 界面读取它即可在设置变更后自动重组，不必把 SharedPreferences 变成 Flow。 */
     private val _revision = mutableIntStateOf(0)
@@ -91,7 +94,7 @@ class SettingsStore(context: Context) {
         .map { it.trim() }
         .filter { it.isNotEmpty() }
 
-    /** 本地观看进度：以 bvid 为键保存上次播放位置（毫秒），最多保留最近 200 条。 */
+    /** 本地续播进度：以 bvid 为键保存上次播放位置（毫秒），最多保留最近 200 条（仅用于续播，不是观看记录）。 */
     fun savedProgress(bvid: String): Long {
         if (bvid.isBlank()) return 0L
         return progressEntries().firstOrNull { it.first == bvid }?.second ?: 0L
@@ -103,50 +106,7 @@ class SettingsStore(context: Context) {
         prefs.edit().putString(KEY_PROGRESS, next.joinToString("|") { "${it.first}:${it.second}" }).apply()
     }
 
-    /** 记住看过的视频元数据（最近 60 条），供「本地观看记录」离线刷流使用。 */
-    fun rememberWatched(video: VideoItem) {
-        if (video.bvid.isEmpty()) return
-        val old = try { JSONArray(prefs.getString(KEY_WATCHED, "[]") ?: "[]") } catch (e: Exception) { JSONArray() }
-        val next = JSONArray()
-        next.put(video.toWatchedJson())
-        for (i in 0 until old.length()) {
-            val obj = old.optJSONObject(i) ?: continue
-            if (obj.optString("bvid") == video.bvid) continue
-            next.put(obj)
-            if (next.length() >= 60) break
-        }
-        prefs.edit().putString(KEY_WATCHED, next.toString()).apply()
-    }
-
-    fun watchedVideos(): List<VideoItem> {
-        val arr = try { JSONArray(prefs.getString(KEY_WATCHED, "[]") ?: "[]") } catch (e: Exception) { return emptyList() }
-        return (0 until arr.length()).mapNotNull { i ->
-            val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            VideoItem(
-                id = o.optString("bvid"),
-                bvid = o.optString("bvid"),
-                title = o.optString("title"),
-                author = o.optString("author"),
-                authorAvatar = o.optString("face"),
-                authorMid = o.optLong("mid"),
-                coverUrl = o.optString("pic"),
-                likeCount = o.optInt("like"),
-                commentCount = o.optInt("reply"),
-                durationSec = o.optInt("duration"),
-                aid = o.optLong("aid"),
-                cid = o.optLong("cid")
-            )
-        }
-    }
-
-    private fun VideoItem.toWatchedJson(): JSONObject = JSONObject().apply {
-        put("bvid", bvid); put("title", title); put("author", author)
-        put("face", authorAvatar); put("mid", authorMid); put("pic", coverUrl)
-        put("like", likeCount); put("reply", commentCount); put("duration", durationSec)
-        put("aid", aid); put("cid", cid)
-    }
-
-    /** 本地观看记录（按最近观看排序），供「本地观看记录」刷流使用。 */
+    /** 续播进度条目（按最近播放排序）。 */
     fun progressEntries(): List<Pair<String, Long>> =
         prefs.getString(KEY_PROGRESS, "").orEmpty()
             .split("|")
@@ -194,7 +154,7 @@ class SettingsStore(context: Context) {
         const val KEY_SLEEP_TIMER = "sleep_timer"
         const val KEY_DM_BLOCK_LEVEL = "dm_block_level"
         const val KEY_DM_BLOCK_WORDS = "dm_block_words"
-        const val KEY_WATCHED = "watched_videos"
+        const val KEY_LEGACY_WATCHED = "watched_videos"
         const val KEY_PROGRESS = "watch_progress"
         const val SEP = "\u0001"
     }
