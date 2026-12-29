@@ -55,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -163,6 +164,8 @@ fun CommentSheet(
     var sending by remember(video.id) { mutableStateOf(false) }
 
     val dragOffset = remember { Animatable(0f) }
+    // 未经压缩的原始拖拽量：只在拖拽回调里读写，不参与重组；用于让橡胶边界严格按原始越界量衰减
+    val dragRaw = remember { mutableFloatStateOf(0f) }
     val dragThresholdPx = with(LocalDensity.current) { 96.dp.toPx() }
     val sheetHeightPx = with(LocalDensity.current) {
         (LocalConfiguration.current.screenHeightDp * 0.86f).dp.toPx()
@@ -177,17 +180,15 @@ fun CommentSheet(
     // 手柄拖拽：向下 1:1 跟手，向上越界走橡胶阻力；松手后按动量投射决定关闭或弹簧回弹
     val dragState = rememberDraggableState { delta ->
         scope.launch {
-            val raw = dragOffset.value + delta
-            val next = if (raw >= 0f) {
-                raw.coerceAtMost(sheetHeightPx)
-            } else {
-                -IosMotion.rubberBand(-raw, sheetHeightPx)
-            }
+            val raw = (dragRaw.floatValue + delta).coerceAtMost(sheetHeightPx)
+            dragRaw.floatValue = raw
+            val next = if (raw >= 0f) raw else -IosMotion.rubberBand(-raw, sheetHeightPx)
             dragOffset.snapTo(next)
         }
     }
 
     fun settleSheetDrag(velocity: Float) {
+        dragRaw.floatValue = 0f
         scope.launch {
             if (IosMotion.shouldDismiss(dragOffset.value, velocity, dragThresholdPx)) {
                 // 惯性落点越过阈值：顺势把面板抛出屏幕再关闭
@@ -256,6 +257,7 @@ fun CommentSheet(
     LaunchedEffect(visible) {
         if (visible) {
             // 重新打开前复位上次拖拽位移，避免面板从屏幕外出现
+            dragRaw.floatValue = 0f
             if (dragOffset.value != 0f) dragOffset.snapTo(0f)
         } else {
             showEmoji = false
@@ -265,6 +267,7 @@ fun CommentSheet(
             keyboard?.hide()
             // 等退出动画播完再把拖拽位移归零，避免关闭瞬间面板闪回原位
             delay(320)
+            dragRaw.floatValue = 0f
             dragOffset.snapTo(0f)
         }
     }
@@ -521,7 +524,10 @@ fun CommentSheet(
                             .draggable(
                                 state = dragState,
                                 orientation = Orientation.Vertical,
-                                onDragStarted = { scope.launch { dragOffset.stop() } },
+                                onDragStarted = {
+                                    dragRaw.floatValue = dragOffset.value
+                                    scope.launch { dragOffset.stop() }
+                                },
                                 onDragStopped = { velocity -> settleSheetDrag(velocity) }
                             ),
                         contentAlignment = Alignment.Center
