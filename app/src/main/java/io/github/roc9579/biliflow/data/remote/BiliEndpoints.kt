@@ -56,11 +56,6 @@ object BiliEndpoints {
     const val ARCHIVE_RELATED = "/x/web-interface/archive/related"
     const val PAGELIST = "/x/player/pagelist"
     const val HISTORY_REPORT = "/x/v2/history/report"
-    // M6 内容广度：排行榜 / 分区最新 / 每周必看
-    const val RANKING_V2 = "/x/web-interface/ranking/v2"
-    // 旧 /x/web-interface/dynamic/region 已返回 -404；改用仍可用的分区最新投稿 /x/web-interface/newlist
-    const val REGION_DYNAMIC = "/x/web-interface/newlist"
-    const val POPULAR_SERIES_ONE = "/x/web-interface/popular/series/one"
 
     /** 桌面浏览器 UA；与 Web 端正常访问保持一致，不伪装官方 App。 */
     const val UA =

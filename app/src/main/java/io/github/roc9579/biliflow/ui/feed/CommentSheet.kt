@@ -13,12 +13,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -150,10 +154,10 @@ internal fun computeCommentLayout(
     )
 }
 
-/** 抖音式评论区配色：近黑蓝底、纯白正文、灰蓝辅助信息，点赞沿用 B 站粉。 */
-private val CommentBackground = Color(0xFF161823)
-private val CommentText = Color(0xFFF4F5F8)
-private val CommentMuted = Color(0xFF8B90A0)
+/** 抖音式评论区配色：暖粉调近黑底、柔白正文、粉灰辅助信息，强调色统一为浅粉。 */
+private val CommentBackground = Color(0xFF18131B)
+private val CommentText = Color(0xFFF8F3F7)
+private val CommentMuted = Color(0xFFAD9DA9)
 private val CommentDivider = Color.White.copy(alpha = 0.07f)
 
 /**
@@ -235,11 +239,15 @@ fun CommentSheet(
         }
     }
 
+    // 每次结算递增：松手兜底逻辑据此判断本次手势是否已由嵌套滚动 / 手柄拖拽结算过
+    var settleSeq by remember { mutableIntStateOf(0) }
+
     fun settleSheetDrag(velocity: Float) {
+        settleSeq++
         dragRaw.floatValue = 0f
         scope.launch {
             if (IosMotion.shouldDismiss(dragOffset.value, velocity, dragThresholdPx)) {
-                // 惯性落点越过阈值：顺势把面板抛出屏幕再关闭
+                // 惯性落点越过阈值：顺势把面板抛出屏幕再关闭（onDismiss 会让刷流页恢复视频与控制层）
                 dragOffset.animateTo(
                     targetValue = sheetHeightPx,
                     animationSpec = tween(180, easing = IosMotion.Accelerate)
@@ -262,14 +270,16 @@ fun CommentSheet(
     }
 
     /**
-     * 列表滚到第一条（顶部）后继续下拉：把剩余的向下滑动量交给面板整体位移，
-     * 松手按动量投射关闭或回弹，解决「滑到第一条后拉不动面板」的问题。
-     * 面板已被拉下一段距离时，向上滑动优先把面板推回原位，再交还给列表滚动。
+     * 列表滚到第一条（顶部）后继续下拉：把剩余的手指拖动量交给面板整体位移，
+     * 松手后按动量投射关闭或回弹。只响应用户手指输入（UserInput），
+     * 惯性 fling 的剩余滚动量不驱动面板——否则快速下滑滚到顶部时，
+     * 动量会把面板直接平移到屏幕外（面板消失、onDismiss 未触发、视频停留在评论态）。
+     * 只有面板确实被手指拖下（dragRaw > 0）时甩动才会触发关闭结算。
      */
     val sheetNestedScroll = remember(sheetHeightPx, dragThresholdPx, visible) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (!visible) return Offset.Zero
+                if (!visible || source != NestedScrollSource.UserInput) return Offset.Zero
                 val raw = dragRaw.floatValue
                 if (available.y < 0f && raw > 0f) {
                     val next = (raw + available.y).coerceAtLeast(0f)
@@ -285,7 +295,7 @@ fun CommentSheet(
                 available: Offset,
                 source: NestedScrollSource
             ): Offset {
-                if (!visible) return Offset.Zero
+                if (!visible || source != NestedScrollSource.UserInput) return Offset.Zero
                 if (available.y > 0f) {
                     val next = (dragRaw.floatValue + available.y).coerceAtMost(sheetHeightPx)
                     dragRaw.floatValue = next
@@ -297,12 +307,43 @@ fun CommentSheet(
 
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (!visible) return Velocity.Zero
-                val atTop = !listState.canScrollBackward
-                if (dragRaw.floatValue > 0f || (atTop && available.y > 0f)) {
+                // 仅当面板已被手指拖下时才结算；单纯在列表顶部向下甩动不关闭面板
+                if (dragRaw.floatValue > 0f) {
                     settleSheetDrag(available.y)
                     return available
                 }
                 return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                // 兜底：惯性结束后面板仍有未结算位移时按剩余速度回弹或关闭
+                if (visible && dragRaw.floatValue > 0f) {
+                    settleSheetDrag(available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    // 松手兜底：手指拖动面板后以零速度松手时，列表未产生 fling，onPreFling 不会被调用；
+    // 这里检测抬手后若短时间内部件没有结算且面板仍有位移，就主动结算（回弹或关闭）
+    val sheetReleaseWatcher = Modifier.pointerInput(visible) {
+        if (!visible) return@pointerInput
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            var pressed = true
+            while (pressed) {
+                val event = awaitPointerEvent(PointerEventPass.Final)
+                pressed = event.changes.any { it.pressed }
+            }
+            val before = settleSeq
+            val pendingRaw = dragRaw.floatValue
+            if (pendingRaw > 0f) {
+                scope.launch {
+                    delay(70)
+                    if (settleSeq == before && dragRaw.floatValue > 0f) settleSheetDrag(0f)
+                }
             }
         }
     }
@@ -618,6 +659,8 @@ fun CommentSheet(
                         .background(CommentBackground)
                         // 列表滚动与面板下拉联动：滚到第一条后继续下拉即可拖动并关闭面板
                         .nestedScroll(sheetNestedScroll)
+                        // 抬手兜底：零速度松手等未触发 fling 的情况也能及时回弹 / 关闭
+                        .then(sheetReleaseWatcher)
                 ) {
                     // 下拉手柄（可拖动关闭）
                     val handleDragModifier = Modifier.draggable(

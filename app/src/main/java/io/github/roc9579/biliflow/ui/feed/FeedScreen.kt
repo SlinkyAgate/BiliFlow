@@ -47,6 +47,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -59,7 +60,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -107,13 +107,11 @@ import io.github.roc9579.biliflow.ui.components.rememberGlassRefractionEffect
 import io.github.roc9579.biliflow.ui.components.VideoProgressBar
 import io.github.roc9579.biliflow.ui.account.AccountSheet
 import io.github.roc9579.biliflow.ui.account.AuthorSheet
-import io.github.roc9579.biliflow.ui.discover.DiscoverScreen
 import io.github.roc9579.biliflow.ui.drawer.DrawerSheet
 import io.github.roc9579.biliflow.ui.search.SearchScreen
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 import io.github.roc9579.biliflow.ui.theme.IosMotion
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
@@ -168,12 +166,12 @@ fun FeedScreen(
     var showSearch by remember { mutableStateOf(false) }
     var showQuickActions by remember { mutableStateOf(false) }
     var showDetail by remember { mutableStateOf(false) }
-    var showDiscover by remember { mutableStateOf(false) }
     var showAuthorSheet by remember { mutableStateOf<AuthorTarget?>(null) }
-    // 来源 / 临时刷流切换时的卡片式过渡：
-    // feedExit 0→1 旧卡片向左滑出缩小淡出；feedEnter 1→0 新卡片从右侧滑入放大淡入
+    // 来源 / 临时刷流切换：抖音式整页水平滑动，方向由目标相对当前的位置决定
+    // feedExit 0→1 旧页向反方向滑出淡出；feedEnter 1→0 新页从目标方向滑入淡入
     val feedExit = remember { Animatable(0f) }
     val feedEnter = remember { Animatable(0f) }
+    var feedDir by remember { mutableIntStateOf(0) }
     var feedSwitching by remember { mutableStateOf(false) }
     var feedLoadedOnce by remember { mutableStateOf(false) }
     // M6：下一条播放地址预解析缓存、分 P 选集与当前分 P 序号
@@ -199,6 +197,9 @@ fun FeedScreen(
     }
     /** 临时刷流来源：搜索结果 / UP 主投稿 / 历史 / 稍后再看 / 收藏夹；null 表示三源正式流。 */
     var customFeed by remember { mutableStateOf<CustomFeedSpec?>(null) }
+    // 上一次的正式来源与是否处于临时刷流，用于计算切换方向（首次加载不播放退出动画）
+    var lastSource by remember { mutableStateOf(source) }
+    var lastWasCustom by remember { mutableStateOf(customFeed != null) }
     val profile by produceState<AccountProfile?>(initialValue = null, showDrawer, accountVersion) {
         if (showDrawer) value = try { accountSession.profile() } catch (e: Exception) { null }
     }
@@ -240,22 +241,40 @@ fun FeedScreen(
 
     LaunchedEffect(source, accountVersion, customFeed) {
         activeRepository = repository
+        val isCustom = customFeed != null
+        // 切换方向：+1 新页从右侧滑入（更靠右的标签 / 进入临时刷流），-1 从左侧滑入，0 仅淡入刷新
+        val direction = when {
+            !feedLoadedOnce -> 0
+            isCustom && !lastWasCustom -> 1
+            !isCustom && lastWasCustom -> -1
+            !isCustom -> (source.ordinal - lastSource.ordinal).coerceIn(-1, 1)
+            else -> 0
+        }
+        lastSource = source
+        lastWasCustom = isCustom
         if (feedLoadedOnce) {
             feedSwitching = true
             try {
-                // 卡片式切换：旧流向左滑出并轻微缩小，新流加载后从右侧卡片式滑入放大，避免硬切
-                feedExit.animateTo(1f, tween(210, easing = IosMotion.Accelerate))
+                // 抖音式整页水平滑动：旧页按方向快速滑出淡出，新页加载完成后从对应方向滑入淡入
+                if (direction != 0) {
+                    feedDir = direction
+                    feedExit.animateTo(1f, tween(160, easing = IosMotion.Accelerate))
+                }
                 // 等正在进行的翻页请求结束，避免 reset 被 isLoading 的防抖直接返回
                 var waited = 0
                 while (isLoading && waited < 2_000) {
                     kotlinx.coroutines.delay(40)
                     waited += 40
                 }
-                // 先把新流卡片放到右侧屏幕外（此时旧卡片已完全淡出，不会闪跳），再加载数据
+                // 先把新页放到对应方向的屏外（此时旧页已完全淡出，不会闪跳），再加载数据
                 feedExit.snapTo(0f)
                 feedEnter.snapTo(1f)
                 loadPage(1, reset = true)
-                feedEnter.animateTo(0f, IosMotion.PageSpring)
+                if (direction != 0) {
+                    feedEnter.animateTo(0f, tween(280, easing = IosMotion.Decelerate))
+                } else {
+                    feedEnter.animateTo(0f, tween(200, easing = IosMotion.Standard))
+                }
             } finally {
                 // 切换被取消时复位，避免内容停留在半透明或屏幕外
                 if (feedEnter.value > 0.001f || feedExit.value > 0.001f) {
@@ -315,7 +334,7 @@ fun FeedScreen(
     )
     // iOS 式页面层级视差：与全屏页推入共用同一条弹簧曲线，保证同起同止、可中断重定向
     val pushFractionState = animateFloatAsState(
-        targetValue = if (showSearch || showDiscover) 1f else 0f,
+        targetValue = if (showSearch) 1f else 0f,
         animationSpec = IosMotion.PageSpring,
         label = "pushParallax"
     )
@@ -337,10 +356,10 @@ fun FeedScreen(
         }
     }
 
-    // 点击搜索 / 进入发现页等全屏子页时立即暂停当前视频；子页打开期间若播放器因加载完成
+    // 点击搜索等全屏子页时立即暂停当前视频；子页打开期间若播放器因加载完成
     // 自动起播也再次暂停，返回刷流后保持暂停态，由用户主动点击播放（不自动续播）
-    LaunchedEffect(showSearch, showDiscover, playbackState) {
-        if (showSearch || showDiscover) {
+    LaunchedEffect(showSearch, playbackState) {
+        if (showSearch) {
             val player = controller.player
             if (player.isPlaying || player.playWhenReady) player.pause()
         }
@@ -667,7 +686,6 @@ fun FeedScreen(
         if (pipMode) {
             showDrawer = false
             showSearch = false
-            showDiscover = false
             showComments = false
             showQualityPicker = false
             showQuickActions = false
@@ -680,7 +698,7 @@ fun FeedScreen(
     // 系统返回 / 侧滑返回：按层级逐页关闭当前覆盖层，只有回到主刷流页才退出应用
     BackHandler(
         enabled = !pipMode && (
-            showQualityPicker || showComments || showSearch || showDiscover ||
+            showQualityPicker || showComments || showSearch ||
                 showDrawer || customFeed != null
             )
     ) {
@@ -688,7 +706,6 @@ fun FeedScreen(
             showQualityPicker -> showQualityPicker = false
             showComments -> showComments = false
             showSearch -> showSearch = false
-            showDiscover -> showDiscover = false
             showDrawer -> showDrawer = false
             customFeed != null -> customFeed = null
         }
@@ -836,23 +853,18 @@ fun FeedScreen(
             state = pagerState,
             modifier = Modifier
                 .fillMaxSize()
-                // 推荐 / 关注 / 热门切换为抖音式卡片切换：旧卡片向左滑出缩小淡出，
-                // 新卡片从右侧滑入放大淡入（进行中才开启圆角裁切，静止时零离屏开销）
+                // 推荐 / 关注 / 热门切换：抖音式整页水平滑动——旧页按方向滑出并淡出，
+                // 新页从对应方向（左 / 右 32% 屏宽处）滑入并淡入，不做缩放与圆角卡片
                 .graphicsLayer {
                     val tExit = feedExit.value
                     val tEnter = feedEnter.value
-                    val t = maxOf(tExit, tEnter)
-                    if (t > 0.001f) {
+                    if (tExit > 0.001f || tEnter > 0.001f) {
+                        val travel = 0.32f * size.width * feedDir
+                        translationX = travel * (tEnter - tExit)
                         alpha = ((1f - tExit) * (1f - tEnter)).coerceIn(0f, 1f)
-                        val s = 1f - 0.10f * t
-                        scaleX = s
-                        scaleY = s
-                        translationX = size.width * 0.30f * (tEnter - tExit)
-                        shape = RoundedCornerShape(28.dp)
-                        clip = true
                     } else {
-                        shape = RectangleShape
-                        clip = false
+                        translationX = 0f
+                        alpha = 1f
                     }
                 }
         ) { page ->
@@ -1423,7 +1435,6 @@ fun FeedScreen(
 
         // 4. 顶部 Bar（左菜单 / 中来源切换 / 右搜索）：三个元素等高、垂直居中，
         //    图标 / 玻璃 / 文字共用统一基准，落在同一水平基线上
-        val optionPaddingH = controlGap * 2f
         val optionHeight = controlSize
         Row(
             modifier = Modifier
@@ -1464,82 +1475,69 @@ fun FeedScreen(
                 modifier = Modifier.weight(1f).height(optionHeight),
                 contentAlignment = Alignment.Center
             ) {
-                // 抖音式来源标签：透明玻璃胶囊在选中项之间弹簧滑动，文字颜色平滑过渡；
-                // 每个标签仍需点击切换，切换进行中忽略重复点击（防重入）
+                // 抖音式来源标签：等宽标签 + 固定宽度玻璃胶囊，只做单一水平位移的弹簧滑动。
+                // 选中态不改字重（全部 Bold，仅文字颜色过渡），标签宽度恒定，
+                // 避免因选中后字体变粗导致标签重新测量、胶囊目标位置滞后而错位或抖动。
                 val tabs = FeedSource.entries
-                var containerLeft by remember { mutableFloatStateOf(0f) }
-                var tabBounds by remember { mutableStateOf(List(tabs.size) { Rect.Zero }) }
                 val selectedIndex = tabs.indexOf(source).coerceIn(0, tabs.size - 1)
-                val target = tabBounds[selectedIndex]
-                val pillLeft = remember { Animatable(0f) }
-                val pillWidth = remember { Animatable(0f) }
-                LaunchedEffect(target, selectedIndex) {
-                    if (target.width > 0f) {
-                        if (pillWidth.value <= 0f) {
-                            pillLeft.snapTo(target.left)
-                            pillWidth.snapTo(target.width)
-                        } else {
-                            coroutineScope {
-                                launch { pillLeft.animateTo(target.left, IosMotion.TabSpring) }
-                                launch { pillWidth.animateTo(target.width, IosMotion.TabSpring) }
-                            }
-                        }
+                // 三个标签等分顶栏中间的可用宽度，单标签宽度即胶囊宽度，天然适配各种屏宽
+                val tabsMaxWidth = w - sidePadding * 2f - controlSize * 2f - controlGap * 2f
+                val tabWidth = (tabsMaxWidth / tabs.size).coerceIn(64.dp, 96.dp)
+                val tabWidthPx = with(density) { tabWidth.toPx() }
+                val pillLeft = remember { Animatable(selectedIndex * tabWidthPx) }
+                var pillPlaced by remember { mutableStateOf(false) }
+                LaunchedEffect(selectedIndex, tabWidthPx) {
+                    val target = selectedIndex * tabWidthPx
+                    if (!pillPlaced) {
+                        // 首次布局 / 从临时刷流切回时直接就位，不播放滑入动画
+                        pillLeft.snapTo(target)
+                        pillPlaced = true
+                    } else {
+                        pillLeft.animateTo(target, IosMotion.TabSpring)
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .onGloballyPositioned { containerLeft = it.boundsInRoot().left }
-                ) {
-                    if (target.width > 0f) {
-                        LiquidGlassSurface(
-                            shape = RoundedCornerShape(BiliFlowTokens.Capsule),
-                            modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .offset {
-                                    IntOffset((pillLeft.value - containerLeft).roundToInt(), 0)
-                                }
-                                .height(optionHeight)
-                                .width(with(density) { pillWidth.value.toDp() })
-                        ) { }
-                    }
+                Box(modifier = Modifier.width(tabWidth * tabs.size).height(optionHeight)) {
+                    LiquidGlassSurface(
+                        shape = RoundedCornerShape(BiliFlowTokens.Capsule),
+                        highlighted = true,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .offset { IntOffset(pillLeft.value.roundToInt(), 0) }
+                            .width(tabWidth)
+                            .height(optionHeight)
+                    ) { }
                     Row(
-                        modifier = Modifier.align(Alignment.Center),
+                        modifier = Modifier.fillMaxSize(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        tabs.forEachIndexed { index, option ->
+                        tabs.forEach { option ->
                             val selected = option == source
                             val textColor by animateColorAsState(
                                 targetValue = if (selected) BiliFlowTokens.TextPrimary
                                 else BiliFlowTokens.TextMuted,
-                                animationSpec = tween(180, easing = IosMotion.Standard),
+                                animationSpec = tween(200, easing = IosMotion.Standard),
                                 label = "tabTextColor"
                             )
                             Box(
                                 modifier = Modifier
+                                    .width(tabWidth)
                                     .height(optionHeight)
                                     .clip(RoundedCornerShape(BiliFlowTokens.Capsule))
-                                    .onGloballyPositioned { coords ->
-                                        val rect = coords.boundsInRoot()
-                                        if (tabBounds[index] != rect) {
-                                            tabBounds = tabBounds.toMutableList().also { it[index] = rect }
-                                        }
-                                    }
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
                                     ) {
                                         if (!feedSwitching && option != source) source = option
-                                    }
-                                    .padding(horizontal = optionPaddingH),
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = option.label,
                                     color = textColor,
                                     fontSize = controlTextSize,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                    textAlign = TextAlign.Center
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -1764,7 +1762,6 @@ fun FeedScreen(
                     pendingScrollVideoId = videoId
                     customFeed = spec
                     showSearch = false
-                    showDiscover = false
                 },
                 onNotice = { notice = it }
             )
@@ -1794,26 +1791,7 @@ fun FeedScreen(
             )
         }
 
-        // 11a-2. 发现页：分区排行榜 / 分区最新 / 每周必看，点卡片把整组结果接入刷流
-        AnimatedVisibility(
-            visible = showDiscover,
-            enter = IosMotion.pushEnter(),
-            exit = IosMotion.pushExit(),
-            modifier = Modifier.fillMaxSize().zIndex(2f)
-        ) {
-            DiscoverScreen(
-                repository = activeRepository,
-                onDismiss = { showDiscover = false },
-                onOpenFeed = { spec, videoId ->
-                    pendingScrollVideoId = videoId
-                    customFeed = spec
-                    showDiscover = false
-                },
-                onNotice = { notice = it }
-            )
-        }
-
-        // 11b. 左侧抽屉：左上菜单唤出，账号卡 / 个人内容 / 设置 / 关于
+        // 11b. 左侧抽屉：左上菜单唤出，账号卡 / 个人内容入口 / 设置 / 关于
         DrawerSheet(
             visible = showDrawer,
             profile = profile,
@@ -1824,7 +1802,6 @@ fun FeedScreen(
                 showDrawer = false
                 showAccountSheet = true
             },
-            onOpenDiscover = { showDiscover = true },
             onSelectCustomFeed = { spec -> customFeed = spec },
             onSettingsChanged = {
                 autoPlayNext = settings.autoPlayNext

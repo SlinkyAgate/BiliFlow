@@ -11,7 +11,10 @@ private val DarkColors = darkColorScheme(
     surface = BiliFlowTokens.Surface,
     surfaceVariant = BiliFlowTokens.SurfaceElevated,
     onSurface = BiliFlowTokens.TextPrimary,
-    onSurfaceVariant = BiliFlowTokens.TextMuted
+    onSurfaceVariant = BiliFlowTokens.TextMuted,
+    // 错误提示同样归入统一的浅粉配色，不再混入系统红色
+    error = BiliFlowTokens.BiliPink,
+    onError = BiliFlowTokens.TextPrimary
 )
 
 @Composable

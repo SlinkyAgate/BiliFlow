@@ -82,7 +82,7 @@ fun VideoPlaceholder(video: VideoItem?, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier.background(
             Brush.verticalGradient(
-                listOf(Color(0xFF1A2030), Color(0xFF0B0D14))
+                listOf(Color(0xFF251D29), Color(0xFF100C13))
             )
         ),
         contentAlignment = Alignment.Center

@@ -150,7 +150,7 @@ fun SearchScreen(
         modifier = Modifier
             .fillMaxSize()
             .zIndex(2f)
-            .background(Color(0xFF0D1220))
+            .background(BiliFlowTokens.Background)
             .statusBarsPadding()
     ) {
         // 顶部输入栏

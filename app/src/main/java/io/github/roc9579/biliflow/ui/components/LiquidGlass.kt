@@ -58,12 +58,12 @@ fun LiquidGlassSurface(
         tint
     }
     val glassBrush = if (opaque) {
-        // 深色实底 + 极弱顶部反光：保留玻璃质感但完全不透视
+        // 深色实底 + 极弱顶部反光：保留玻璃质感但完全不透视；底色统一为暖粉调深色
         Brush.verticalGradient(
             colorStops = arrayOf(
-                0.0f to Color(0xFF262038),
-                0.45f to Color(0xFF171426),
-                1.0f to Color(0xFF0F0D1C)
+                0.0f to Color(0xFF302433),
+                0.45f to Color(0xFF211926),
+                1.0f to Color(0xFF171019)
             )
         )
     } else {
@@ -79,8 +79,9 @@ fun LiquidGlassSurface(
         colorStops = arrayOf(
             0.0f to Color.White.copy(alpha = 0.42f),
             0.4f to Color.White.copy(alpha = 0.06f),
-            1.0f to if (highlighted) BiliFlowTokens.BiliPink.copy(alpha = 0.40f)
-            else Color.White.copy(alpha = 0.12f)
+            // 玻璃底缘统一带浅粉高光：未选中为柔和浅粉，选中 / 激活态更明显
+            1.0f to if (highlighted) BiliFlowTokens.BiliPink.copy(alpha = 0.55f)
+            else BiliFlowTokens.BiliPink.copy(alpha = 0.24f)
         ),
         start = Offset(0f, 0f),
         end = Offset(1400f, 1400f)

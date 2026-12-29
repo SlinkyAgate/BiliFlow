@@ -27,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
@@ -72,9 +71,9 @@ import io.github.roc9579.biliflow.ui.theme.IosMotion
 private enum class DrawerPage { Menu, Settings, About }
 
 /**
- * 左侧抽屉：账号卡 + 发现 / 官方历史与个人内容入口 + 设置 + 关于。
+ * 左侧抽屉：账号卡 + 官方历史与个人内容入口 + 设置 + 关于。
  * 与抖音 / B 站侧边栏一致：点遮罩收起，抽屉内可继续进入设置与关于子页。
- * 关注流只在顶栏「关注」切换，不再在抽屉重复入口；观看记录只保留与官方同步的「历史记录」。
+ * 关注流只在顶栏「关注」切换；观看记录只保留与官方同步的「历史记录」。
  */
 @Composable
 fun DrawerSheet(
@@ -84,7 +83,6 @@ fun DrawerSheet(
     settings: SettingsStore,
     onDismiss: () -> Unit,
     onOpenAccount: () -> Unit,
-    onOpenDiscover: () -> Unit,
     onSelectCustomFeed: (CustomFeedSpec) -> Unit,
     onSettingsChanged: () -> Unit
 ) {
@@ -131,8 +129,8 @@ fun DrawerSheet(
                     .graphicsLayer { translationX = -(1f - panelProgress.value) * size.width }
                     .background(
                         Brush.verticalGradient(
-                            0f to Color(0xFF1B2234),
-                            1f to Color(0xFF0E1320)
+                            0f to Color(0xFF281E2B),
+                            1f to Color(0xFF161019)
                         )
                     )
                     .statusBarsPadding()
@@ -156,10 +154,6 @@ fun DrawerSheet(
                                 loggedIn = loggedIn,
                                 onDismiss = onDismiss,
                                 onOpenAccount = onOpenAccount,
-                                onOpenDiscover = {
-                                    onDismiss()
-                                    onOpenDiscover()
-                                },
                                 onSelectCustomFeed = onSelectCustomFeed,
                                 onOpenSettings = { page = DrawerPage.Settings },
                                 onOpenAbout = { page = DrawerPage.About }
@@ -188,7 +182,6 @@ private fun MenuPage(
     loggedIn: Boolean,
     onDismiss: () -> Unit,
     onOpenAccount: () -> Unit,
-    onOpenDiscover: () -> Unit,
     onSelectCustomFeed: (CustomFeedSpec) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit
@@ -254,13 +247,6 @@ private fun MenuPage(
     Spacer(Modifier.height(16.dp))
     Text("内容", color = BiliFlowTokens.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     Spacer(Modifier.height(6.dp))
-    DrawerItem(
-        icon = Icons.Filled.Explore,
-        title = "发现",
-        subtitle = "分区排行榜 / 分区最新 / 每周必看"
-    ) {
-        onOpenDiscover()
-    }
     DrawerItem(
         icon = Icons.Filled.History,
         title = "历史记录",
@@ -581,7 +567,7 @@ private fun SettingSwitchRow(
 private fun AboutPage(onBack: () -> Unit) {
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         SubPageHeader("关于 BiliFlow", onBack)
-        Text("版本 0.9.0 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
+        Text("版本 0.10.0 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
         Spacer(Modifier.height(12.dp))
         AboutBlock(
             "非官方声明",

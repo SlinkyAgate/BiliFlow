@@ -115,11 +115,6 @@ interface FeedRepository {
     /** 分 P / 合集列表。 */
     suspend fun pageList(video: VideoItem): List<PagePart> = emptyList()
 
-    // ---------- M6 内容广度 ----------
-    suspend fun ranking(rid: Int = 0, type: String = "all"): List<VideoItem> = emptyList()
-    suspend fun region(rid: Int, page: Int = 1, pageSize: Int = 20): List<VideoItem> = emptyList()
-    suspend fun weekly(number: Int = 0): List<VideoItem> = emptyList()
-
     /** 上报观看进度（用于官方历史与续播）；失败静默忽略，不影响播放。 */
     suspend fun reportHistory(video: VideoItem, progressSec: Long): Boolean = false
 

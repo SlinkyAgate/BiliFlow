@@ -801,31 +801,6 @@ class BiliFeedRepository(
         }
     }
 
-    // ---------- M6 内容广度：排行榜 / 分区最新 / 每周必看 ----------
-
-    override suspend fun ranking(rid: Int, type: String): List<VideoItem> {
-        val json = api.get(BiliEndpoints.RANKING_V2, mapOf("rid" to rid.toString(), "type" to type))
-        val array = json.optJSONObject("data")?.optJSONArray("list") ?: json.optJSONArray("data")
-        return parseList(array)
-    }
-
-    override suspend fun region(rid: Int, page: Int, pageSize: Int): List<VideoItem> {
-        val json = api.get(BiliEndpoints.REGION_DYNAMIC, mapOf(
-            "rid" to rid.toString(), "pn" to page.toString(), "ps" to pageSize.toString()
-        ))
-        val data = json.optJSONObject("data")
-        val array = data?.optJSONArray("archives") ?: data?.optJSONArray("list") ?: json.optJSONArray("data")
-        return parseList(array)
-    }
-
-    override suspend fun weekly(number: Int): List<VideoItem> {
-        val params = if (number > 0) mapOf("number" to number.toString()) else emptyMap()
-        val json = api.get(BiliEndpoints.POPULAR_SERIES_ONE, params)
-        val data = json.optJSONObject("data")
-        val array = data?.optJSONArray("list") ?: json.optJSONArray("data")
-        return parseList(array)
-    }
-
     override suspend fun refreshFeed(): Boolean {
         // 推荐流下一次请求会自动递增 fresh_idx 取新一批；关注流重置游标从最新动态开始
         followingOffset = null
@@ -862,25 +837,8 @@ class BiliFeedRepository(
             CustomFeedSpec.WatchLater -> watchLater(page, pageSize)
             CustomFeedSpec.Favorites -> favorites(page, pageSize)
             is CustomFeedSpec.Related -> related(VideoItem(id = spec.bvid, bvid = spec.bvid))
-            is CustomFeedSpec.Discover -> discover(spec, page, pageSize)
         }
     }
-
-    /** 发现页结果：排行榜与每周必看一次性返回，按页切片；分区最新按页请求。 */
-    private suspend fun discover(spec: CustomFeedSpec.Discover, page: Int, pageSize: Int): List<VideoItem> =
-        when (spec.kind) {
-            // 排行榜一次给全量，按页切片模拟连续刷流
-            "ranking" -> ranking(spec.rid).let { all ->
-                val from = (page - 1) * pageSize
-                if (from >= all.size) emptyList() else all.drop(from).take(pageSize)
-            }
-            "region" -> region(spec.rid, page, pageSize)
-            "weekly" -> weekly().let { all ->
-                val from = (page - 1) * pageSize
-                if (from >= all.size) emptyList() else all.drop(from).take(pageSize)
-            }
-            else -> emptyList()
-        }
 
     private suspend fun authorVideos(mid: Long, page: Int, pageSize: Int): List<VideoItem> {
         val params = mapOf(

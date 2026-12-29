@@ -46,6 +46,3 @@ data class InteractionState(
     val coinMultiply: Int = 0,
     val faved: Boolean = false
 )
-
-/** 发现页的一个分区 / 榜单条目。 */
-data class DiscoverCategory(val id: Int, val name: String)
