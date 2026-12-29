@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -78,7 +79,15 @@ fun LoadingDots(
  * 避免解析播放地址 / 解码首帧期间出现纯黑画面。
  */
 @Composable
-fun VideoPlaceholder(video: VideoItem?, modifier: Modifier = Modifier) {
+fun VideoPlaceholder(
+    video: VideoItem?,
+    modifier: Modifier = Modifier,
+    /**
+     * 柔和氛围占位：封面大幅虚化并压暗，只作为加载期间的环境底色，
+     * 不展示清晰的大图，避免切页 / 缓冲时画面像卡在静态海报上。
+     */
+    soft: Boolean = false
+) {
     Box(
         modifier = modifier.background(
             Brush.verticalGradient(
@@ -93,12 +102,14 @@ fun VideoPlaceholder(video: VideoItem?, modifier: Modifier = Modifier) {
                 model = cover,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (soft) Modifier.blur(18.dp) else Modifier)
             )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.18f))
+                    .background(Color.Black.copy(alpha = if (soft) 0.52f else 0.18f))
             )
         } else {
             Box(

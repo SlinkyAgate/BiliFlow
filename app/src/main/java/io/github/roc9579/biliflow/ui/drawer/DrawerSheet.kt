@@ -299,7 +299,7 @@ private fun MenuPage(
     DrawerItem(
         icon = Icons.Filled.History,
         title = "历史记录",
-        subtitle = "官方观看历史，与 B 站账号实时同步（需登录）"
+        subtitle = "官方观看历史实时同步，卡片列表（需登录）"
     ) {
         onDismiss()
         onSelectCustomFeed(CustomFeedSpec.History)
@@ -307,7 +307,7 @@ private fun MenuPage(
     DrawerItem(
         icon = Icons.Filled.WatchLater,
         title = "稍后再看",
-        subtitle = "稍后再看列表（需登录）"
+        subtitle = "官方稍后再看实时同步，卡片列表（需登录）"
     ) {
         onDismiss()
         onSelectCustomFeed(CustomFeedSpec.WatchLater)
@@ -315,7 +315,7 @@ private fun MenuPage(
     DrawerItem(
         icon = Icons.Filled.Star,
         title = "收藏夹",
-        subtitle = "默认收藏夹内容（需登录）"
+        subtitle = "官方默认收藏夹实时同步，卡片列表（需登录）"
     ) {
         onDismiss()
         onSelectCustomFeed(CustomFeedSpec.Favorites)
@@ -625,7 +625,7 @@ private fun SettingSwitchRow(
 private fun AboutPage(onBack: () -> Unit) {
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         SubPageHeader("关于 BiliFlow", onBack)
-        Text("版本 0.12.0 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
+        Text("版本 0.13.0 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
         Spacer(Modifier.height(12.dp))
         AboutBlock(
             "非官方声明",

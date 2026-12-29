@@ -15,14 +15,31 @@ android {
         applicationId = "io.github.roc9579.biliflow"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.12.0"
+        versionCode = 14
+        versionName = "0.13.0"
+    }
+
+    // CI 在线发版时通过环境变量注入临时签名密钥，使 GitHub Releases 的 APK 可直接安装；
+    // 本机开发构建不设置这些变量时行为不变（release 保持未签名，debug 用默认调试签名）。
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("BILIFLOW_KEYSTORE_PATH")
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("BILIFLOW_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("BILIFLOW_KEY_ALIAS")
+                keyPassword = System.getenv("BILIFLOW_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (!System.getenv("BILIFLOW_KEYSTORE_PATH").isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

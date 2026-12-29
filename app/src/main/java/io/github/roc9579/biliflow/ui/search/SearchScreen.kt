@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import io.github.roc9579.biliflow.ui.components.AppIcons
+import io.github.roc9579.biliflow.ui.components.VideoCardRow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -487,7 +488,7 @@ private fun ResultsContent(
             } else {
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(result.videos, key = { it.id }) { video ->
-                        VideoRow(video) { onOpenVideo(video) }
+                        VideoCardRow(video) { onOpenVideo(video) }
                     }
                     item { LoadMoreRow(busy, result.videos.isNotEmpty()) { onLoadMore() } }
                 }
@@ -522,64 +523,6 @@ private fun FilterRow(options: List<Pair<String, String>>, selected: String, onS
                         indication = null
                     ) { onSelect(value) }
                     .padding(horizontal = 10.dp, vertical = 5.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun VideoRow(video: VideoItem, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onClick() }
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .width(120.dp)
-                .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color.White.copy(alpha = 0.06f))
-        ) {
-            if (video.coverUrl.isNotBlank()) {
-                AsyncImage(
-                    model = video.coverUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            if (video.durationSec > 0) {
-                Text(
-                    text = "${video.durationSec / 60}:${"%02d".format(video.durationSec % 60)}",
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .background(Color.Black.copy(alpha = 0.7f))
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                )
-            }
-        }
-        Spacer(Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                video.title,
-                color = BiliFlowTokens.TextPrimary,
-                fontSize = 13.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(6.dp))
-            Text("UP：${video.author}", color = BiliFlowTokens.TextMuted, fontSize = 11.sp, maxLines = 1)
-            Text(
-                "点赞 ${video.likeCount} · 评论 ${video.commentCount}",
-                color = BiliFlowTokens.TextMuted,
-                fontSize = 10.sp
             )
         }
     }

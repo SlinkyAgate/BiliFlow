@@ -60,15 +60,17 @@ private enum class LoginMode { QR, COOKIE }
 fun AccountSheet(
     onDismiss: () -> Unit,
     onAuthChanged: (String) -> Unit,
+    // 抽屉已经读取过资料，直接沿用，避免再次请求 nav 失败时闪出原始扫码登录页
+    initialProfile: AccountProfile? = null,
     session: AccountSession = koinInject(),
     qrLogin: QrLoginClient = koinInject()
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    var profile by remember { mutableStateOf<AccountProfile?>(null) }
-    var profileLoaded by remember { mutableStateOf(false) }
+    var profile by remember { mutableStateOf(initialProfile) }
+    var profileLoaded by remember { mutableStateOf(initialProfile != null) }
     // 账号资料首次加载完成前不渲染扫码登录页，避免已登录用户弹出账号面板时二维码一闪而过
-    var checkingProfile by remember { mutableStateOf(true) }
+    var checkingProfile by remember { mutableStateOf(initialProfile == null) }
     var mode by remember { mutableStateOf(LoginMode.QR) }
     var ticket by remember { mutableStateOf<QrTicket?>(null) }
     var qrMessage by remember { mutableStateOf("正在获取二维码…") }
@@ -77,10 +79,11 @@ fun AccountSheet(
     var error by remember { mutableStateOf<String?>(null) }
 
     suspend fun refreshProfile() {
-        profile = try {
-            session.profile()
+        try {
+            profile = session.profile()
         } catch (e: Exception) {
-            null
+            // 网络抖动时保留上一次已知账号，不误判为未登录而弹出扫码页
+            if (profile == null) error = "读取账号信息失败：${e.message ?: "网络不可用"}"
         }
         profileLoaded = true
         checkingProfile = false
@@ -186,6 +189,17 @@ fun AccountSheet(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                OutlinedButton(
+                    onClick = {
+                        // 主动切换账号才进入扫码 / Cookie 登录页
+                        profile = null
+                        profileLoaded = true
+                        checkingProfile = false
+                        error = null
+                        scope.launch { requestQr() }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("切换账号 / 重新登录") }
                 OutlinedButton(
                     onClick = {
                         session.logout()

@@ -106,6 +106,7 @@ import io.github.roc9579.biliflow.ui.components.VideoPlaceholder
 import io.github.roc9579.biliflow.ui.components.rememberGlassRefractionEffect
 import io.github.roc9579.biliflow.ui.components.VideoProgressBar
 import io.github.roc9579.biliflow.ui.account.AccountSheet
+import io.github.roc9579.biliflow.ui.library.LibraryScreen
 import io.github.roc9579.biliflow.ui.account.AuthorSheet
 import io.github.roc9579.biliflow.ui.drawer.DrawerSheet
 import io.github.roc9579.biliflow.ui.search.SearchScreen
@@ -164,6 +165,8 @@ fun FeedScreen(
     var showAccountSheet by remember { mutableStateOf(false) }
     var showDrawer by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
+    /** 历史 / 稍后再看 / 收藏夹的有序视频卡片页；null 表示未打开 */
+    var showLibrary by remember { mutableStateOf<CustomFeedSpec?>(null) }
     var showQuickActions by remember { mutableStateOf(false) }
     var showDetail by remember { mutableStateOf(false) }
     var showAuthorSheet by remember { mutableStateOf<AuthorTarget?>(null) }
@@ -278,6 +281,25 @@ fun FeedScreen(
         customFeed = spec
     }
 
+    /**
+     * 从历史 / 稍后再看 / 收藏夹卡片页点击某条视频：把整份有序列表直接带入刷流，
+     * 定位到被点条目并返回该列表的已加载页数，供继续按官方顺序翻页；同时入栈保存原现场。
+     */
+    fun openLibraryStream(
+        spec: CustomFeedSpec,
+        items: List<VideoItem>,
+        videoId: String,
+        loadedPage: Int
+    ) {
+        val ordered = items.filter { it.id !in dislikedIds }
+        val index = ordered.indexOfFirst { it.id == videoId }.coerceAtLeast(0)
+        pushFeedSnapshot()
+        restoringSnapshot = FeedSnapshot(FeedKey.Custom(spec), ordered, loadedPage, index)
+        pendingScrollVideoId = null
+        customFeed = spec
+        showLibrary = null
+    }
+
     /** 从临时刷流返回：按栈逐层回到进入前的来源与滚动位置，而不是一律闪回主页推荐流。 */
     fun popFeedSnapshot() {
         val target = feedBackStack.lastOrNull() ?: run { customFeed = null; return }
@@ -362,13 +384,27 @@ fun FeedScreen(
                 null
             }
             if (list != null) {
+                // 旧页仍在播放时提前解析新页首条的播放地址，滑入即可起播，避免停在大封面上
+                val first = list.firstOrNull()
+                if (first != null && first.localResId == null && first.bvid.isNotEmpty() &&
+                    !prefetchCache.containsKey(first.id)
+                ) {
+                    try {
+                        activeRepository.resolvePlayback(first, settings.defaultQuality)?.let { streams ->
+                            prefetchCache = prefetchCache + (first.id to streams)
+                        }
+                    } catch (_: Exception) {
+                        // 预解析失败由页面正式加载流程重试
+                    }
+                }
                 feedItems = list
                 loadedPage = 1
                 pagerState.scrollToPage(0)
                 notice = null
-                // 新页已在屏外就位且带完整数据，整页水平推入覆盖旧页，全程无黑屏 / 空列表帧
+                // 新页已在屏外就位且首条播放地址已预备，整页水平推入；
+                // 单例 PlayerView 始终留在分页层，不重建 TextureView，也不会卡住清晰大封面
                 feedEnter.snapTo(1f)
-                feedEnter.animateTo(0f, tween(300, easing = IosMotion.Decelerate))
+                feedEnter.animateTo(0f, tween(260, easing = IosMotion.Decelerate))
             }
         } finally {
             if (feedEnter.value > 0.001f) feedEnter.snapTo(0f)
@@ -422,7 +458,7 @@ fun FeedScreen(
     )
     // iOS 式页面层级视差：与全屏页推入共用同一条弹簧曲线，保证同起同止、可中断重定向
     val pushFractionState = animateFloatAsState(
-        targetValue = if (showSearch) 1f else 0f,
+        targetValue = if (showSearch || showLibrary != null) 1f else 0f,
         animationSpec = IosMotion.PageSpring,
         label = "pushParallax"
     )
@@ -445,8 +481,9 @@ fun FeedScreen(
 
     // 任何遮挡视频的大页面（抽屉 / 设置 / 关于 / 搜索 / 账号 / 更多面板 / 视频详情 / 作者页）
     // 打开时立即暂停播放并在页面打开期间持续保持暂停；返回后由用户主动点击播放（不自动续播）
-    val obscuresVideo = showDrawer || showSearch || showAccountSheet ||
-        showQuickActions || showDetail || showAuthorSheet != null
+    // 长按中间弹出的「更多」功能面板是半屏轻操作，视频继续播放，不纳入暂停条件
+    val obscuresVideo = showDrawer || showSearch || showLibrary != null || showAccountSheet ||
+        showDetail || showAuthorSheet != null
     LaunchedEffect(obscuresVideo, playbackState) {
         if (obscuresVideo) {
             val player = controller.player
@@ -543,8 +580,9 @@ fun FeedScreen(
         } else emptyList()
     }
 
-    // 切到新视频或切换分 P 时解析播放地址；示例源仍走内置资源，真实源用 DASH 合并播放
-    LaunchedEffect(currentVideo?.id, source, partCid) {
+    // 切到新视频或切换分 P 时解析播放地址；不把 source 作为 key，
+    // 避免切换标签但列表尚未替换时对旧视频误触发 invalidateFirstFrame / 重新加载
+    LaunchedEffect(currentVideo?.id, partCid, activeRepository) {
         val base = currentVideo ?: return@LaunchedEffect
         val video = if (partCid > 0L) base.copy(cid = partCid) else base
         // 新视频解析 / 缓冲期间立刻改由封面占位，避免新页面继续显示上一条画面
@@ -775,6 +813,7 @@ fun FeedScreen(
         if (pipMode) {
             showDrawer = false
             showSearch = false
+            showLibrary = null
             showComments = false
             showQualityPicker = false
             showQuickActions = false
@@ -787,7 +826,7 @@ fun FeedScreen(
     // 系统返回 / 侧滑返回：按层级逐页关闭当前覆盖层，只有回到主刷流页才退出应用
     BackHandler(
         enabled = !pipMode && (
-            showQualityPicker || showComments || showSearch ||
+            showQualityPicker || showComments || showSearch || showLibrary != null ||
                 showDrawer || customFeed != null
             )
     ) {
@@ -795,6 +834,7 @@ fun FeedScreen(
             showQualityPicker -> showQualityPicker = false
             showComments -> showComments = false
             showSearch -> showSearch = false
+            showLibrary != null -> showLibrary = null
             showDrawer -> showDrawer = false
             customFeed != null -> popFeedSnapshot()
         }
@@ -936,24 +976,20 @@ fun FeedScreen(
                     translationX = size.width * (0.06f * drawerFraction - 0.30f * pushFraction)
                 }
         ) {
-        // 切换来源时的旧页现场：保留原视频画面并轻微视差，直到新页带完整数据从侧边推入覆盖，
-        // 因此整个切换过程始终有画面，不会出现重载黑屏
+        // 切换来源时的柔和氛围底：只保留虚化压暗的旧页封面并随新页推入淡出，
+        // 不再叠加第二个 VideoPlayer / TextureView，避免重建播放器与卡住清晰大图
         if (feedSwitching && outgoingItems.isNotEmpty() && feedEnter.value > 0.001f) {
-            val oldVideo = outgoingItems.firstOrNull()
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black)
-                    .graphicsLayer {
-                        translationX = -feedDir * feedEnter.value * size.width * 0.16f
-                    }
+                    .graphicsLayer { alpha = 0.38f * feedEnter.value }
             ) {
-                if (!pipMode) {
-                    VideoPlayer(player = controller.player, modifier = Modifier.fillMaxSize())
-                    if (!firstFrameReady) {
-                        VideoPlaceholder(video = oldVideo, modifier = Modifier.fillMaxSize())
-                    }
-                }
+                VideoPlaceholder(
+                    video = outgoingItems.firstOrNull(),
+                    modifier = Modifier.fillMaxSize(),
+                    soft = true
+                )
             }
         }
 
@@ -1003,9 +1039,9 @@ fun FeedScreen(
                             } else Modifier
                         )
                 ) {
-                    // 单例 PlayerView 只在当前稳定页组合；切页过渡期间由底层旧页现场承载，
+                    // 单例 PlayerView 始终只在当前稳定页组合，切来源时不搬移、不重建 TextureView；
                     // PiP 时改由最上层小窗专用容器承载
-                    if (page == pagerState.settledPage && !pipMode && !feedSwitching) {
+                    if (page == pagerState.settledPage && !pipMode) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1032,12 +1068,13 @@ fun FeedScreen(
                                             scaleY = zoom
                                         }
                                 )
-                                // 已有可展示画面前用封面 / 占位盖在播放层之上：既避免黑屏，
-                                // 也遮住切条瞬间 Surface 里残留的上一条画面；切页过渡期间新页也用封面占位
-                                if (!firstFrameReady || feedSwitching) {
+                                // 仅在本页视频首帧未就绪时用虚化压暗的氛围占位盖住上一条残留画面，
+                                // 切换过渡期间不再叠清晰大封面
+                                if (!firstFrameReady) {
                                     VideoPlaceholder(
                                         video = currentVideo,
-                                        modifier = Modifier.fillMaxSize()
+                                        modifier = Modifier.fillMaxSize(),
+                                        soft = true
                                     )
                                 }
                             }
@@ -1608,9 +1645,7 @@ fun FeedScreen(
                 ) {
                     LiquidGlassSurface(
                         shape = RoundedCornerShape(BiliFlowTokens.Capsule),
-                        highlighted = true,
-                        // 顶栏胶囊用中性白色高光，不使用浅粉强调色
-                        accent = Color.White,
+                        // 与其他圆形按钮使用同一套透亮玻璃，不用高亮实白底，避免胶囊发白
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .offset { IntOffset(pillLeft.value.roundToInt(), 0) }
@@ -1733,6 +1768,8 @@ fun FeedScreen(
         if (showAccountSheet) {
             AccountSheet(
                 onDismiss = { showAccountSheet = false },
+                // 沿用抽屉已读取的资料；已登录时不再重复请求 nav，也不会闪出扫码登录页
+                initialProfile = profile,
                 onAuthChanged = { message ->
                     notice = message
                     accountVersion++
@@ -1888,6 +1925,18 @@ fun FeedScreen(
             )
         }
 
+        // 11a-2. 历史 / 稍后再看 / 收藏夹：官方实时同步的有序视频卡片页，
+        // 点击卡片再把有序列表带入沉浸式刷流并定位到该条
+        LibraryScreen(
+            visible = showLibrary != null,
+            spec = showLibrary ?: CustomFeedSpec.History,
+            repository = activeRepository,
+            onDismiss = { showLibrary = null },
+            onOpenVideo = { items, videoId, libPage ->
+                showLibrary?.let { openLibraryStream(it, items, videoId, libPage) }
+            }
+        )
+
         // 11b. 左侧抽屉：左上菜单唤出，账号卡 / 个人内容入口 / 设置 / 关于
         DrawerSheet(
             visible = showDrawer,
@@ -1899,7 +1948,14 @@ fun FeedScreen(
                 showDrawer = false
                 showAccountSheet = true
             },
-            onSelectCustomFeed = { spec -> openCustomFeed(spec) },
+            onSelectCustomFeed = { spec ->
+                if (spec in setOf(CustomFeedSpec.History, CustomFeedSpec.WatchLater, CustomFeedSpec.Favorites)) {
+                    // 个人内容先进入官方实时同步的有序卡片页，点击某条再进视频流
+                    showLibrary = spec
+                } else {
+                    openCustomFeed(spec)
+                }
+            },
             onSettingsChanged = {
                 autoPlayNext = settings.autoPlayNext
                 danmakuEnabled = settings.danmakuEnabled

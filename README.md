@@ -1,12 +1,14 @@
 # BiliFlow
 
-一个用 Kotlin + Jetpack Compose 编写的 Android 第三方哔哩哔哩客户端探索项目。
+Android 第三方哔哩哔哩客户端，像刷抖音一样刷B站。
+
+*用 kotlin + jetpack compose 编写*
 
 ## 项目简介
 
 B 站默认的观看流程是「在首页挑一个视频 → 进入播放页 → 看完返回再挑」。BiliFlow 把这套「先选后看」的流程改造成「打开就播、上下滑动切换下一条」的沉浸式短视频流：沿用官方 Web 端接口返回的推荐 / 关注 / 热门顺序，不自建推荐算法、不排序、不加权；交互上参考抖音的整页滑动、双击 / 长按手势与贴合式评论面板，视觉上采用暖粉调深色底与液体玻璃控件。
 
-当前版本：**v0.12.0（M13，交互一致性与返回逻辑打磨）**。本轮重点修复了侧边栏左滑返回、推荐 / 关注 / 热门切换重载黑屏、账号面板二维码闪现、搜索历史增长与删除样式、历史 / 稍后再看官方实时同步与「从哪里来就回哪里去」的返回层级，并将彩虹猫进度条收窄到与细轨道协调的尺寸；后台播放默认关闭，进入任何遮挡视频的大页面时自动暂停。
+当前版本：**v0.13.0（M14，卡片列表与在线发版）**。本轮重做了历史 / 稍后再看 / 收藏夹为官方实时同步的有序视频卡片页（点击卡片进入视频流并定位到该条）、消除了推荐 / 关注 / 热门切换时的清晰大封面卡顿与 TextureView 重建、顶栏胶囊改用与其他按钮一致的透亮玻璃、长按功能面板不再暂停视频、账号面板直接沿用已加载资料，并接入 GitHub Actions 在线编译签名与发布到 Releases。
 
 > **非官方声明**：BiliFlow 是独立的非官方项目，与哔哩哔哩及其运营方无任何关联、授权或背书，不使用官方 Logo 与品牌视觉素材。内容版权归对应权利方所有，使用者需自行评估并承担第三方客户端的平台条款与账号风险。
 
@@ -16,7 +18,7 @@ B 站默认的观看流程是「在首页挑一个视频 → 进入播放页 →
 
 ### 1. 沉浸式刷流与手势
 
-- **三源整页水平切换**：顶栏「推荐 / 关注 / 热门」采用等宽标签 + 收窄的中性白高光玻璃胶囊，单一 `pillLeft` 弹簧驱动位移（全部标签统一加粗，避免选中态重测量导致胶囊错位）。切换时旧页现场保留在原位，新页在数据就绪后带内容从对应方向整页滑入覆盖，**不再清空列表或淡出到黑屏**；已访问来源有内存缓存，个人实时列表则每次重新请求。
+- **三源整页水平切换**：顶栏「推荐 / 关注 / 热门」采用等宽标签 + 收窄的透亮玻璃胶囊（与其他圆形按钮同一套材质，不用发白高亮），单一 `pillLeft` 弹簧驱动位移（全部标签统一加粗，避免选中态重测量导致胶囊错位）。切换时旧页继续播放并提前解析新页首条播放地址，新页带内容从对应方向 260ms 整页滑入；单例 `VideoPlayer` / TextureView 始终留在分页层不重建，加载占位改为虚化压暗的氛围底色，**不再卡住清晰大封面或重载黑屏**；已访问来源有内存缓存。
 - **上下滑切页**：`VerticalPager` 承载每页视频与每页 UI（右侧互动栏、左下文案与胶囊、进度条、弹幕区、画质面板随页面一起滑走），顶栏与系统级覆盖层留在屏幕层；下一条播放地址提前解析并缓存，命中缓存直接起播。
 - **抖音式手势**（`PlayerGestures`，横向分区）：单击暂停 / 播放；双击左 1/4 快退 10s、右 1/4 快进 10s、中间 2/4 展开评论区；双指捏合缩放；长按左 / 右 1/3 临时倍速，长按下滑锁定位并传动右下角圆环；长按中间 1/3 弹出「更多」网格面板。
 - **侧边栏手势**：从左侧滑出，支持点击遮罩、系统返回与**向左拖动面板关闭回到视频页**（跟手位移 + 阈值判定 + 弹簧回弹），抽屉内设置 / 关于子页由 `AnimatedContent` 弹簧推入推出。
@@ -24,14 +26,14 @@ B 站默认的观看流程是「在首页挑一个视频 → 进入播放页 →
 ### 2. 官方数据、账号与个人内容
 
 - **只消费公开接口**：`BiliFeedRepository` 走 B 站 Web 端公开路径，统一处理 UA / Referer / Origin / Cookie、WBI 签名（`WbiSigner`）与设备指纹（`BuvidProvider`）；接口不可用或风控拦截时自动降级到内置 MDN CC0 示例视频（`SampleFeedRepository`），保证交互链路可用。
-- **登录**：扫码登录（官方二维码 URL 由 ZXing 本地编码）或 Cookie 导入（先校验有效性，再加密落盘）；凭据用 Android Keystore AES-256/GCM 加密，仅保存在本机、不上传、不写日志，支持一键退出。已登录状态定期用 `nav` 校验，过期清除凭据并引导重新登录。账号面板在资料加载完成前显示读取状态，**不再一闪而过二维码登录页**。
-- **历史 / 稍后再看 / 收藏夹实时同步**：三者每次进入都直接请求官方接口，不写入本地缓存；历史记录按官方 `cursor` 的 `max / view_at / business` 三元组分页并解析嵌套 `history` 字段，播放进度每 10s 上报官方历史，本机 `watch_progress` 仅用于同一 BV 的续播。
+- **登录**：扫码登录（官方二维码 URL 由 ZXing 本地编码）或 Cookie 导入（先校验有效性，再加密落盘）；凭据用 Android Keystore AES-256/GCM 加密，仅保存在本机、不上传、不写日志，支持一键退出。已登录状态定期用 `nav` 校验，过期清除凭据并引导重新登录。账号面板直接沿用抽屉已读取的资料，网络抖动时保留上次已知账号，**不会闪出原始扫码登录页**；只有主动点「切换账号 / 重新登录」或「退出登录」才进入登录流程。
+- **历史 / 稍后再看 / 收藏夹有序卡片页**（`ui/library/LibraryScreen.kt`）：三者每次进入都直接请求官方接口、不写入本地缓存，严格按官方返回顺序以与搜索结果一致的视频卡片（封面 + 时长 + 标题 + UP 主 + 点赞 / 评论）纵向排列，触底自动续拉下一页并可手动刷新；历史记录按官方 `cursor` 的 `max / view_at / business` 三元组分页并解析嵌套 `history` 字段。点击任意卡片把整份有序列表带入沉浸式视频流并定位到被点条目，播放进度每 10s 上报官方历史，本机 `watch_progress` 仅用于同一 BV 的续播。
 - **「从哪里来就回哪里去」**：`FeedScreen` 用导航栈保存每次进入临时刷流前的来源、列表、已加载页数与滚动位置。从推荐 / 关注 / 热门进入历史、稍后再看、收藏夹、搜索结果、UP 主投稿或相关推荐后，返回按栈逐层恢复现场，不再一律闪回首页推荐流或重新请求。
 
 ### 3. 互动与评论
 
 - **右侧栏互动**：点赞、评论、收藏、分享与作者头像；登录态下从 `archive/has/like`、`archive/coined` 与默认收藏夹回读真实状态，写操作乐观更新、失败回滚，评论数 / 点赞数由 `/x/web-interface/view` 的 `stat` 实时回填。
-- **「更多」网格面板**：长按中间 1/3 呼出，包含点赞、投币、收藏、一键三连、稍后再看、分享、复制 BV / 链接、弹幕与倍速快捷项、视频详情、相关推荐、不感兴趣与换一批；写操作均走 Web 端公开接口并携带本机 csrf。
+- **「更多」网格面板**：长按中间 1/3 呼出，包含点赞、投币、收藏、一键三连、稍后再看、分享、复制 BV / 链接、弹幕与倍速快捷项、视频详情、相关推荐、不感兴趣与换一批；写操作均走 Web 端公开接口并携带本机 csrf。作为半屏轻操作面板，弹出时视频继续播放、不暂停。
 - **贴合式评论面板**：高度按视频宽高比在 52%–70% 自适应，顶边与视频底边贴合；「最热 / 最新」切换、主楼与楼中楼分页、精确回复、长按复制、删除自己的评论、表情面板与底部固定输入条齐备。列表滚到顶后可下拉关闭，跟手、越界橡胶阻尼、按动量投射；嵌套滚动只消费手指输入，快速上滑后惯性下滑到顶不会再误把面板推出屏幕。评论区展开时视频不暂停（与抖音一致）。
 
 ### 4. 播放质量、弹幕与视觉彩蛋
@@ -39,20 +41,26 @@ B 站默认的观看流程是「在首页挑一个视频 → 进入播放页 →
 - **画质与预加载**：左下「画质」胶囊贴入口正上方弹出档位面板，档位只来自本次 `playurl` 的 `support_formats`，不做会员 / 付费清晰度破解；播放地址解析失败自动重试，错误态可点击重试；`MediaSessionService` 暴露全局播放器，支持系统媒体按键。
 - **弹幕**：只读 Web 播放器公开弹幕 XML（deflate），Compose Canvas 轨道引擎按进度驱动 4 行弹幕，固定显示在视频上方黑边内而不压住画面；支持开关、行数 / 不透明度、固定弹幕与彩色弹幕屏蔽等级、屏蔽词，登录态下可在详情页发送弹幕；背景音乐曲名从 `tag_type = "bgm"` 标签提取显示。
 - **倍速彩虹猫进度条**：非 1 倍速且未拖动时，细进度条已播放段绘制经典 Nyan Cat 6 色阶梯像素彩虹尾迹与白色像素「+」星星，向左流动；进度头部是 6 帧 34×21 原版精灵逐帧播放的彩虹猫（最近邻采样、10fps），尺寸与细轨道保持协调，拖动时暂回普通浅粉条。
-- **液体玻璃与浅粉配色**：暖粉调深色底（`0xFF17121A` 背景、`0xFF231C27` 表面、`0xFF2E2533` 抬高面）+ 唯一强调色浅粉 `0xFFFB7299`；`LiquidGlassSurface` 提供透明玻璃、AGSL 折射边缘与浅粉 rim 高光，顶栏来源胶囊使用中性白高光并收窄。视频区域采用抖音式纯黑留边（letterbox），按真实宽高比居中 fit。
+- **液体玻璃与浅粉配色**：暖粉调深色底（`0xFF17121A` 背景、`0xFF231C27` 表面、`0xFF2E2533` 抬高面）+ 唯一强调色浅粉 `0xFFFB7299`；`LiquidGlassSurface` 提供透明玻璃、AGSL 折射边缘与柔和浅粉 rim 高光，顶栏来源胶囊与其他圆形按钮共用同一透亮材质并收窄。视频区域采用抖音式纯黑留边（letterbox），按真实宽高比居中 fit。
 
 ### 5. 播放状态与导航层级
 
-- **后台播放默认关闭**：切到后台立即暂停（设置页可主动开启「后台播放」）；进入抽屉 / 设置 / 关于、搜索、账号面板、更多面板、视频详情或作者页等任何遮挡视频的大页面时自动暂停并保持暂停，返回后由用户主动点击播放。
+- **后台播放默认关闭**：切到后台立即暂停（设置页可主动开启「后台播放」）；进入抽屉 / 设置 / 关于、搜索、历史 / 稍后再看 / 收藏夹卡片页、账号面板、视频详情或作者页等任何遮挡视频的大页面时自动暂停并保持暂停，返回后由用户主动点击播放；长按中间的「更多」功能面板不暂停。
 - **画中画**：默认关闭，仅当用户在设置中开启后离开应用才以 16:9 小窗继续播放；进入小窗时收起全部覆盖层。
-- **返回层级**：画质面板 → 评论面板 → 搜索页 → 抽屉子页（先回菜单）→ 抽屉 → 临时刷流栈，只有回到主刷流页才退出应用；从搜索结果点作者保留搜索页在底层，关闭作者面板回到原搜索结果。
+- **返回层级**：画质面板 → 评论面板 → 搜索页 / 个人内容卡片页 → 抽屉子页（先回菜单）→ 抽屉 → 临时刷流栈，只有回到主刷流页才退出应用；从搜索结果点作者保留搜索页在底层，关闭作者面板回到原搜索结果；从卡片页点视频进刷流后返回按栈还原进入前的来源与位置。
 - **搜索**：热搜榜、联想词、视频 / UP 主分类结果与排序 / 时长 / 分区筛选；搜索历史去重且**固定上限 8 条**，逐条删除改为「×」图标，支持一键清空。
 
 ---
 
 ## 安装
 
-### 环境要求
+### 方式一：下载在线构建产物（推荐）
+
+本项目使用 **GitHub Actions 在线编译发版**：推送 `v*` 标签或在 Actions 页面手动触发 `Build and Release APK` 工作流，CI 会安装 JDK 17 / Android SDK 36、生成一次性 CI 签名密钥、执行 `assembleRelease` 与单元测试，并把签名后的 `BiliFlow-v<version>.apk` 发布到 [GitHub Releases](https://github.com/roc9579/BiliFlow/releases)。下载 APK 到 Android 8.0+ 设备直接安装即可；CI 签名仅为了让产物可安装，不代表官方发布身份，若需自行验签请使用本机构建。
+
+### 方式二：本地构建
+
+#### 环境要求
 
 - JDK 17
 - Android SDK Platform 36（`compileSdk = 36`，`minSdk = 26`，`targetSdk = 36`）
@@ -79,22 +87,22 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Windows 下可用 `.\gradlew.bat assembleDebug testDebugUnitTest --offline`（依赖已缓存时可离线构建）。
 
-产物为 `app/build/outputs/apk/debug/app-debug.apk`。仓库**只公开源码，不随附预编译 APK**；`app/src/main/res/raw/` 内置两段 MDN CC0 公共示例视频，用于真实接口不可用时的离线兜底。首次启动免登录即可刷推荐 / 热门、看评论与弹幕；扫码登录或导入 Cookie 后解锁关注流、完整互动与个人内容。
+产物为 `app/build/outputs/apk/debug/app-debug.apk`（调试签名）或 `app/build/outputs/apk/release/app-release.apk`（设置 `BILIFLOW_KEYSTORE_PATH` 等环境变量时签名，与 CI 一致）。仓库**只公开源码与 CI 配置，不随附预编译 APK**；`app/src/main/res/raw/` 内置两段 MDN CC0 公共示例视频，用于真实接口不可用时的离线兜底。首次启动免登录即可刷推荐 / 热门、看评论与弹幕；扫码登录或导入 Cookie 后解锁关注流、完整互动与个人内容。
 
 ---
 
 ## 技术栈
 
-| 层次 | 选型 |
-| --- | --- |
-| 语言与构建 | Kotlin 2.x、Gradle Kotlin DSL、KSP、Android Gradle Plugin |
-| UI | Jetpack Compose（Compose BOM 2025.12.01）、Material 3、Material Icons Extended、`VerticalPager`、Canvas 自定义绘制、AGSL `RenderEffect` 玻璃折射 |
-| 播放 | Media3 ExoPlayer 1.11.1（全局单例 `PlayerController`）、`MediaSessionService`、DASH 音画合并、`PlayerView` |
-| 网络 | OkHttp 4.12.0、org.json；WBI 签名、buvid 设备指纹、统一请求头与业务错误码翻译 |
-| 图片 | Coil 3.1.0（封面、头像、作者头像） |
-| 依赖注入 | Koin 4.1.1（`di/AppModule.kt`） |
-| 本地存储 | SharedPreferences（偏好 / 搜索历史 / 续播进度）、Android Keystore AES-256/GCM（凭据加密）、Room 2.8.5 |
-| 其他 | ZXing Core 3.5.3（仅本地二维码编码）、Lottie Compose 6.6.10、Haze 1.6.4、JUnit 4 |
+| 层次    | 选型                                                                                                                               |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------- |
+| 语言与构建 | Kotlin 2.x、Gradle Kotlin DSL、KSP、Android Gradle Plugin                                                                           |
+| UI    | Jetpack Compose（Compose BOM 2025.12.01）、Material 3、Material Icons Extended、`VerticalPager`、Canvas 自定义绘制、AGSL `RenderEffect` 玻璃折射 |
+| 播放    | Media3 ExoPlayer 1.11.1（全局单例 `PlayerController`）、`MediaSessionService`、DASH 音画合并、`PlayerView`                                    |
+| 网络    | OkHttp 4.12.0、org.json；WBI 签名、buvid 设备指纹、统一请求头与业务错误码翻译                                                                           |
+| 图片    | Coil 3.1.0（封面、头像、作者头像）                                                                                                           |
+| 依赖注入  | Koin 4.1.1（`di/AppModule.kt`）                                                                                                    |
+| 本地存储  | SharedPreferences（偏好 / 搜索历史 / 续播进度）、Android Keystore AES-256/GCM（凭据加密）、Room 2.8.5                                                |
+| 其他    | ZXing Core 3.5.3（仅本地二维码编码）、Lottie Compose 6.6.10、Haze 1.6.4、JUnit 4                                                              |
 
 ### 代码结构
 
@@ -115,10 +123,13 @@ app/src/main/java/io/github/roc9579/biliflow/
 └── ui/
     ├── feed/                    # FeedScreen / CommentSheet / PlayerGestures / QuickActionPanel / VideoDetailSheet
     ├── drawer/                  # DrawerSheet（菜单 / 设置 / 关于）
-    ├── search/                  # SearchScreen
+    ├── search/                  # SearchScreen（热搜 / 联想 / 分类结果）
+    ├── library/                 # LibraryScreen（历史 / 稍后再看 / 收藏夹有序卡片页）
     ├── account/                 # AccountSheet / AuthorSheet / QrCodeImage
-    ├── components/              # VideoProgressBar / LiquidGlass / DanmakuLayer / PlayerFeedback / AppIcons
+    ├── components/              # VideoProgressBar / LiquidGlass / DanmakuLayer / PlayerFeedback /
+    │                            # VideoCardRow / AppIcons
     └── theme/                   # DesignTokens / IosMotion / Theme
+.github/workflows/release.yml    # GitHub Actions 在线编译、签名与发布 Releases
 ```
 
 分层约定：UI 只依赖 `FeedRepository` 抽象与 `PlayerController`；所有认证、签名与请求头细节集中在 `data/remote/`；动效曲线统一在 `IosMotion`（弹簧物理 + iOS 缓动），配色统一在 `BiliFlowTokens`。
@@ -135,10 +146,11 @@ app/src/main/java/io/github/roc9579/biliflow/
    - 检查 `logcat` 无 `FATAL EXCEPTION`，多页面与网络降级场景均可用。
 4. **版本与文档**：更新 `app/build.gradle.kts` 的 `versionCode` / `versionName` 与「关于」页版本文本，同步 README、`docs/需求方案.md` 与 `.workbuddy/memory/` 项目日志，如实记录验证范围与局限。
 5. **提交**：主分支 `main`，中文提交信息；本机 `.githooks/pre-commit` 会在提交前拦截疑似 Cookie / 密钥内容（通过 `git config core.hooksPath .githooks` 启用）。仓库只保存公开代码与文档，不保存账号凭据、Cookie、本地配置或签名密钥；提交身份使用 GitHub noreply 邮箱。
+6. **在线发版**：`.github/workflows/release.yml` 在推送 `v*` 标签或手动触发时执行：安装 Android SDK 36 → 生成一次性 CI 签名密钥（经环境变量注入 `app/build.gradle.kts` 的 `signingConfigs`，密钥不入库）→ `./gradlew assembleRelease testDebugUnitTest` → 将 `BiliFlow-v<version>.apk` 与自动生成的更新说明发布到 GitHub Releases（需仓库开启 Actions 写权限）。
 
 ### 版本线
 
-`0.3.0-m3`（M4 功能扩展）→ `0.4.0`（M5 互动与视频详情）→ `0.5.0`（M6 内容广度与连续播放）→ `0.6.0`（M7 个性化与打磨）→ `0.7.0`（M8 页面转场与抖音式评论）→ `0.7.1`（M8.1 Apple 流体弹簧物理）→ `0.8.0`（M9 播放页交互与视觉打磨）→ `0.9.0`（M10 评论贴合、图标重绘与接口修正）→ `0.10.0`（M11 整页滑动、移除发现、彩虹猫、浅粉配色）→ `0.11.0`（M12 经典 Nyan Cat 精灵、收窄胶囊、加载时机）→ `0.12.0`（M13 交互一致性、实时同步与返回逻辑）。
+`0.3.0-m3`（M4 功能扩展）→ `0.4.0`（M5 互动与视频详情）→ `0.5.0`（M6 内容广度与连续播放）→ `0.6.0`（M7 个性化与打磨）→ `0.7.0`（M8 页面转场与抖音式评论）→ `0.7.1`（M8.1 Apple 流体弹簧物理）→ `0.8.0`（M9 播放页交互与视觉打磨）→ `0.9.0`（M10 评论贴合、图标重绘与接口修正）→ `0.10.0`（M11 整页滑动、移除发现、彩虹猫、浅粉配色）→ `0.11.0`（M12 经典 Nyan Cat 精灵、收窄胶囊、加载时机）→ `0.12.0`（M13 交互一致性、实时同步与返回逻辑）→ `0.13.0`（M14 个人内容卡片列表、切换去大图卡顿、透亮胶囊与 GitHub Actions 在线发版）。
 
 ---
 
