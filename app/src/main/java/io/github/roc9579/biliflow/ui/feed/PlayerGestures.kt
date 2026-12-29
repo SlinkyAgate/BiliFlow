@@ -15,7 +15,8 @@ import androidx.compose.ui.input.pointer.pointerInput
  * - 单击：暂停/播放
  * - 双击：左 1/4 快退 10s，右 1/4 快进 10s，中间 2/4 打开评论区（回调收到横向比例 0..1）
  * - 双指捏合：放大/缩小画面
- * - 长按左 1/3 或右 1/3：临时把当前播放速度翻倍；长按下滑锁定该倍速（松手后不恢复）
+ * - 长按左 1/3 或右 1/3：临时把当前播放速度翻倍；长按下滑锁定该倍速（松手后不恢复），
+ *   锁定进度随手指实时联动，滑满后未松手又上滑回阈值内即取消锁定
  * - 长按中间 1/3：不触发倍速与锁定，通过 [onLongPressCenter] 预留给后续的功能面板
  *
  * 关键约束：VerticalPager 必须接管普通竖向拖动，所以本层只在「已确认属于自己」的
@@ -118,10 +119,11 @@ internal fun Modifier.playerGestures(
                         change.consume()
                         tapValid = false
                     } else if (longPressIsSpeed) {
-                        // 下滑距离映射到 0..1，驱动右下角速度按钮的圆环动画
+                        // 下滑距离映射到 0..1，驱动右下角速度按钮的圆环动画；
+                        // 锁定状态跟随当前位移实时变化：滑满后未松手又上滑回阈值内视为取消锁定
                         val drag = change.position.y - longPressY
                         onLockProgress((drag / lockThresholdPx).coerceIn(0f, 1f))
-                        if (drag > lockThresholdPx) locked = true
+                        locked = drag > lockThresholdPx
                         event.changes.forEach { it.consume() }
                     } else {
                         // 中间 1/3 长按预留给功能面板：不显示锁定圆环，也不让事件滑走页面

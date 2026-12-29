@@ -7,16 +7,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -36,7 +31,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.roc9579.biliflow.data.model.DanmakuItem
-import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 
 /**
  * Compose Canvas 弹幕引擎：轨道预分配 + 按播放进度驱动，不拦触摸、不参与重组。
@@ -45,8 +39,7 @@ import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
  * - `lanes > 0` 时固定轨道数并铺满区域高度，每行文字在轨道内垂直居中（默认 4 行）；
  * - 滚动 / 顶部 / 底部三类弹幕分轨道排布，同轨按「不追尾」间隔投放，超出轨道数即限制密度；
  * - 位置来自播放器的当前进度，暂停时弹幕同步静止，循环播放时自然重播；
- * - 柔和浮层效果：上淡下浓的极轻渐变底色、贴画面上沿的分界细线、左右边缘渐隐，
- *   让黑边里的弹幕不像硬贴上去的一块文字；
+ * - 左右与上下边缘使用遮罩柔和渐隐，不再叠加整块底色或底部装饰线；
  * - 用 rememberInfiniteTransition 只在绘制阶段驱动重绘，避免每帧重组。
  */
 @Composable
@@ -73,17 +66,7 @@ fun DanmakuLayer(
         ),
         label = "danmaku tick"
     )
-    BoxWithConstraints(
-        modifier = modifier
-            // 极轻的浮层底色：上部融入黑边、下部靠近画面处带一点 B 站粉的晕染
-            .background(
-                Brush.verticalGradient(
-                    0f to Color.Transparent,
-                    0.55f to Color.White.copy(alpha = 0.018f),
-                    1f to BiliFlowTokens.BiliPink.copy(alpha = 0.07f)
-                )
-            )
-    ) {
+    BoxWithConstraints(modifier = modifier) {
         val widthPx = with(density) { maxWidth.toPx() }
         val heightPx = with(density) { maxHeight.toPx() }
         // 固定轨道模式下轨道高度由区域高度均分，文字在每条轨道内垂直居中
@@ -142,20 +125,6 @@ fun DanmakuLayer(
                 drawText(item.layout, topLeft = Offset(x, y))
             }
         }
-        // 贴着画面上沿的一条极淡分界线，让弹幕区与视频画面之间的过渡更自然
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        0f to Color.Transparent,
-                        0.5f to BiliFlowTokens.BiliPink.copy(alpha = 0.32f),
-                        1f to Color.Transparent
-                    )
-                )
-        )
     }
 }
 

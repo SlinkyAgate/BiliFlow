@@ -58,6 +58,14 @@ class PlayerController(
     private val _videoSize = MutableStateFlow(VideoSize.UNKNOWN)
     val videoSize: StateFlow<VideoSize> = _videoSize.asStateFlow()
 
+    /**
+     * 本次加载是否已有可展示的画面。切条时先置 false，界面据此用封面占位盖在播放层之上；
+     * 播放器进入 READY / PLAYING 等可播放状态后置 true 撤下占位。
+     * 不依赖 onRenderedFirstFrame：PlayerView 换页重建 Surface 时它会为旧画面误触发。
+     */
+    private val _firstFrameRendered = MutableStateFlow(false)
+    val firstFrameRendered: StateFlow<Boolean> = _firstFrameRendered.asStateFlow()
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var tickerJob: Job? = null
 
@@ -144,7 +152,22 @@ class PlayerController(
         _state.value = PlaybackState.Loading
         _progress.value = PlaybackProgress(positionMs = startPositionMs)
         _videoSize.value = VideoSize.UNKNOWN
+        _firstFrameRendered.value = false
         player.playbackParameters = PlaybackParameters(speed)
+    }
+
+    /**
+     * 切到新视频时立即调用（解析播放地址之前）：撤下「首帧已就绪」标记并进入 Loading，
+     * 让界面立刻用封面占位盖住上一条视频残留画面，而不是等 beginLoad 才切换。
+     */
+    fun invalidateFirstFrame() {
+        _firstFrameRendered.value = false
+        _state.value = PlaybackState.Loading
+    }
+
+    /** 播放地址解析失败：状态落到 Error，界面可展示失败提示并支持点击重试。 */
+    fun reportLoadError(message: String) {
+        _state.value = PlaybackState.Error(message)
     }
 
     fun togglePlay() {
@@ -185,12 +208,20 @@ class PlayerController(
     }
 
     private fun syncState() {
-        _state.value = when (player.playbackState) {
+        val next: PlaybackState = when (player.playbackState) {
             Player.STATE_IDLE -> PlaybackState.Idle
             Player.STATE_BUFFERING -> PlaybackState.Buffering
             Player.STATE_READY -> if (player.playWhenReady) PlaybackState.Playing else PlaybackState.Paused
             Player.STATE_ENDED -> PlaybackState.Ended
             else -> PlaybackState.Idle
+        }
+        _state.value = next
+        // 进入可播放 / 可展示状态即视为已有画面；中途重新缓冲（Buffering）不清除，
+        // 避免弱网重缓冲时视频画面被封面占位盖住
+        if (next is PlaybackState.Ready || next is PlaybackState.Playing ||
+            next is PlaybackState.Paused || next is PlaybackState.Ended
+        ) {
+            _firstFrameRendered.value = true
         }
     }
 }

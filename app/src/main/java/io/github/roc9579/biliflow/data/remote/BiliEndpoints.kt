@@ -15,6 +15,8 @@ object BiliEndpoints {
     const val RCMD = "/x/web-interface/wbi/index/top/feed/rcmd"
     const val POPULAR = "/x/web-interface/popular"
     const val VIEW = "/x/web-interface/view"
+    /** 视频标签接口：tag_type=bgm 的条目带背景音乐名称（免登录只读）。 */
+    const val ARCHIVE_TAGS = "/x/web-interface/view/detail/tag"
     const val PLAYURL = "/x/player/wbi/playurl"
     const val REPLY = "/x/v2/reply"
     const val REPLY_ADD = "/x/v2/reply/add"

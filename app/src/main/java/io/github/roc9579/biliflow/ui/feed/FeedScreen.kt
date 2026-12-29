@@ -5,9 +5,11 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -99,6 +102,8 @@ import io.github.roc9579.biliflow.player.PlayerController
 import io.github.roc9579.biliflow.player.VideoPlayer
 import io.github.roc9579.biliflow.ui.components.DanmakuLayer
 import io.github.roc9579.biliflow.ui.components.LiquidGlassSurface
+import io.github.roc9579.biliflow.ui.components.LoadingDots
+import io.github.roc9579.biliflow.ui.components.VideoPlaceholder
 import io.github.roc9579.biliflow.ui.components.rememberGlassRefractionEffect
 import io.github.roc9579.biliflow.ui.components.VideoProgressBar
 import io.github.roc9579.biliflow.ui.account.AccountSheet
@@ -135,6 +140,7 @@ fun FeedScreen(
     val playbackState by controller.state.collectAsState()
     val progress by controller.progress.collectAsState()
     val videoSize by controller.videoSize.collectAsState()
+    val firstFrameReady by controller.firstFrameRendered.collectAsState()
 
     var source by remember {
         mutableStateOf(
@@ -161,6 +167,10 @@ fun FeedScreen(
     var showDetail by remember { mutableStateOf(false) }
     var showDiscover by remember { mutableStateOf(false) }
     var showAuthorSheet by remember { mutableStateOf<AuthorTarget?>(null) }
+    // 来源 / 临时刷流切换时的淡出淡入过渡：0 完全可见、1 完全隐藏
+    val feedTransition = remember { Animatable(0f) }
+    var feedSwitching by remember { mutableStateOf(false) }
+    var feedLoadedOnce by remember { mutableStateOf(false) }
     // M6：下一条播放地址预解析缓存、分 P 选集与当前分 P 序号
     var prefetchCache by remember { mutableStateOf(emptyMap<String, PlayStreams>()) }
     var pageParts by remember { mutableStateOf(emptyList<PagePart>()) }
@@ -231,7 +241,26 @@ fun FeedScreen(
 
     LaunchedEffect(source, accountVersion, customFeed) {
         activeRepository = repository
-        loadPage(1, reset = true)
+        if (feedLoadedOnce) {
+            feedSwitching = true
+            try {
+                // 先把旧流淡出，再加载新来源并滚回第一页，最后淡入新内容，避免硬切
+                feedTransition.animateTo(1f, tween(150, easing = IosMotion.Standard))
+                // 等正在进行的翻页请求结束，避免 reset 被 isLoading 的防抖直接返回
+                var waited = 0
+                while (isLoading && waited < 2_000) {
+                    kotlinx.coroutines.delay(40)
+                    waited += 40
+                }
+                loadPage(1, reset = true)
+                feedTransition.animateTo(0f, tween(320, easing = IosMotion.Standard))
+            } finally {
+                feedSwitching = false
+            }
+        } else {
+            loadPage(1, reset = true)
+            feedLoadedOnce = true
+        }
     }
     // 接近当前流末尾时按官方顺序续拉下一页，不做排序 / 加权 / 自研推荐
     LaunchedEffect(currentPage, feedItems.size) {
@@ -267,6 +296,36 @@ fun FeedScreen(
     var danmakuItems by remember { mutableStateOf(emptyList<DanmakuItem>()) }
     // 自动连播：当前视频结束后自动切到下一条，可在设置页关闭
     var autoPlayNext by remember { mutableStateOf(settings.autoPlayNext) }
+    // 当前视频的背景音乐（来自官方 tag 接口的 bgm 标签），无则为 null
+    var currentBgm by remember { mutableStateOf<String?>(null) }
+    // 评论区展开进度：0 正常全屏播放，1 视频缩小上移、交互控件淡出，露出下方评论区
+    val commentFractionState = animateFloatAsState(
+        targetValue = if (showComments) 1f else 0f,
+        animationSpec = IosMotion.SheetSpring,
+        label = "commentVideoShrink"
+    )
+    // iOS 式页面层级视差：与全屏页推入共用同一条弹簧曲线，保证同起同止、可中断重定向
+    val pushFractionState = animateFloatAsState(
+        targetValue = if (showSearch || showDiscover) 1f else 0f,
+        animationSpec = IosMotion.PageSpring,
+        label = "pushParallax"
+    )
+    val drawerFractionState = animateFloatAsState(
+        targetValue = if (showDrawer) 1f else 0f,
+        animationSpec = IosMotion.PageSpring,
+        label = "drawerParallax"
+    )
+    // 任一全屏转场 / 滑动 / 评论区形变进行中：暂停较重的 AGSL 折射渲染并冻结玻璃位置采集，
+    // 避免转场期间每帧重建 RenderEffect 与频繁重组导致掉帧
+    val visualEffectsIdle by remember {
+        derivedStateOf {
+            pushFractionState.value < 0.002f &&
+                drawerFractionState.value < 0.002f &&
+                commentFractionState.value < 0.002f &&
+                feedTransition.value < 0.002f &&
+                !pagerState.isScrollInProgress
+        }
+    }
 
     LaunchedEffect(autoPlayNext) { controller.autoPlayNext = autoPlayNext }
 
@@ -304,6 +363,8 @@ fun FeedScreen(
     }
 
     fun updateGlassRect(index: Int, rect: Rect) {
+        // 转场 / 滑动期间子控件 bounds 每帧都在变，冻结采集避免每帧更新状态并重建折射 shader
+        if (!visualEffectsIdle) return
         if (glassRects[index] != rect) {
             glassRects = glassRects.toMutableList().also { it[index] = rect }
         }
@@ -340,6 +401,8 @@ fun FeedScreen(
     LaunchedEffect(currentVideo?.id, source, partCid) {
         val base = currentVideo ?: return@LaunchedEffect
         val video = if (partCid > 0L) base.copy(cid = partCid) else base
+        // 新视频解析 / 缓冲期间立刻改由封面占位，避免新页面继续显示上一条画面
+        controller.invalidateFirstFrame()
         video.localResId?.let { resId ->
             controller.load(
                 MediaItem.fromUri("android.resource://${context.packageName}/$resId"),
@@ -380,7 +443,9 @@ fun FeedScreen(
                 author = "@${video.author}"
             )
         } else {
-            notice = lastError?.message ?: "无法获取该视频的播放地址"
+            val message = lastError?.message ?: "无法获取该视频的播放地址"
+            notice = message
+            controller.reportLoadError(message)
         }
     }
 
@@ -520,6 +585,33 @@ fun FeedScreen(
         }
     }
 
+    // 当前视频的背景音乐：按视频 / 分 P 从官方 tag 接口获取，切换视频时先清空避免串台
+    LaunchedEffect(currentVideo?.id, activeRepository, partCid) {
+        currentBgm = null
+        val base = currentVideo ?: return@LaunchedEffect
+        val video = if (partCid > 0L) base.copy(cid = partCid) else base
+        currentBgm = try {
+            activeRepository.videoBgm(video)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    // 进入小窗时收起全部覆盖层（抽屉 / 搜索 / 评论 / 弹层等），小窗里只保留视频画面
+    LaunchedEffect(pipMode) {
+        if (pipMode) {
+            showDrawer = false
+            showSearch = false
+            showDiscover = false
+            showComments = false
+            showQualityPicker = false
+            showQuickActions = false
+            showDetail = false
+            showAuthorSheet = null
+            showAccountSheet = false
+        }
+    }
+
     // 系统返回 / 侧滑返回：按层级逐页关闭当前覆盖层，只有回到主刷流页才退出应用
     BackHandler(
         enabled = !pipMode && (
@@ -588,19 +680,10 @@ fun FeedScreen(
             strengthPx = refractionStrengthPx
         )
 
-        // iOS 式页面层级视差：全屏页推入时底层刷流向左让位 30% 并缩小压暗；
-        // 抽屉打开时底层缩放并向右侧让出少量空间
         // 与全屏页推入共用同一条弹簧曲线，保证页面位移与底层视差同起同止、可中断重定向
-        val pushFraction by animateFloatAsState(
-            targetValue = if (showSearch || showDiscover) 1f else 0f,
-            animationSpec = IosMotion.PageSpring,
-            label = "pushParallax"
-        )
-        val drawerFraction by animateFloatAsState(
-            targetValue = if (showDrawer) 1f else 0f,
-            animationSpec = IosMotion.PageSpring,
-            label = "drawerParallax"
-        )
+        val pushFraction by pushFractionState
+        val drawerFraction by drawerFractionState
+        val commentFraction by commentFractionState
 
         // 播放页手势层：横向分区——单击暂停，双击左 1/4 快退 / 右 1/4 快进 / 中间 2/4 评论，
         // 长按左右 1/3 倍速（下滑锁定），中间 1/3 长按预留功能面板
@@ -615,7 +698,10 @@ fun FeedScreen(
                         val duration = controller.player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
                         controller.seekTo((controller.player.currentPosition + 10_000L).coerceAtMost(duration))
                     }
-                    else -> showComments = true
+                    else -> {
+                        showQualityPicker = false
+                        showComments = true
+                    }
                 }
             },
             onLongPressStart = {
@@ -653,7 +739,8 @@ fun FeedScreen(
             onLongPressCenter = { showQuickActions = true }
         )
 
-        // 底层刷流统一放进可变换容器：全屏页推入 / 抽屉打开时做 iOS 式缩放、视差与圆角裁切
+        // 底层刷流统一放进可变换容器：全屏页推入 / 抽屉打开时做 iOS 式缩放、视差与压暗；
+        // 不再动态切换圆角裁切，避免为整层视频额外创建离屏图层导致转场掉帧
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -662,18 +749,25 @@ fun FeedScreen(
                     scaleX = scale
                     scaleY = scale
                     translationX = size.width * (0.06f * drawerFraction - 0.30f * pushFraction)
-                    val corner = 26.dp.toPx() * maxOf(drawerFraction, pushFraction)
-                    if (corner > 0.5f) {
-                        shape = RoundedCornerShape(corner.toDp())
-                        clip = true
-                    }
                 }
         ) {
         // 1. 分页层直接承载每页画面与每页 UI，由 VerticalPager 原生整页滑动驱动抖音式换页；
         //    折射层下移到每页的「视频 + 弹幕」内容层，避免把玻璃控件本身卷进 shader 自折射
         VerticalPager(
             state = pagerState,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                // 推荐 / 关注 / 热门切换时整页淡出淡入并伴随轻微缩放位移，替代硬切
+                .graphicsLayer {
+                    val t = feedTransition.value
+                    if (t > 0.001f) {
+                        alpha = 1f - t
+                        val s = 1f - 0.04f * t
+                        scaleX = s
+                        scaleY = s
+                        translationY = 14.dp.toPx() * t
+                    }
+                }
         ) { page ->
             Box(
                 modifier = Modifier
@@ -696,12 +790,13 @@ fun FeedScreen(
                 val isCurrentPage = page == currentPage
 
                 // 折射层只包住「视频画面 + 弹幕」内容层：玻璃控件在其外，
-                // AGSL shader 只折射背后的画面，不会自折射玻璃自身
+                // AGSL shader 只折射背后的画面，不会自折射玻璃自身；
+                // 转场 / 滑动 / 评论区形变期间暂停 shader，避免每帧重新合成造成掉帧
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .then(
-                            if (refractionEffect != null) {
+                            if (refractionEffect != null && visualEffectsIdle) {
                                 Modifier.graphicsLayer(clip = true, renderEffect = refractionEffect)
                             } else Modifier
                         )
@@ -717,51 +812,83 @@ fun FeedScreen(
                         }
                         val fitWidth = minOf(w, h * videoAspect)
                         val fitHeight = fitWidth / videoAspect
+                        // 评论区展开时视频画面收缩并整体上移到屏幕上方 40% 区域，
+                        // 与下方 60% 评论区同屏共存（抖音式上下分屏）
+                        val screenHeightPx = with(density) { h.toPx() }
+                        val topAreaPx = screenHeightPx * (1f - CommentSheetHeightFraction)
+                        val fitHeightPx = with(density) { fitHeight.toPx() }.coerceAtLeast(1f)
+                        val commentShrinkScale = (topAreaPx / fitHeightPx).coerceAtMost(1f)
+                        val commentLiftPx = topAreaPx * 0.5f - screenHeightPx * 0.5f
                         Box(
                             modifier = Modifier
-                                .align(Alignment.Center)
-                                .size(width = fitWidth, height = fitHeight)
-                        ) {
-                            VideoPlayer(
-                                player = controller.player,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        scaleX = zoom
-                                        scaleY = zoom
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val f = commentFraction
+                                    if (f > 0.001f) {
+                                        val s = 1f + (commentShrinkScale - 1f) * f
+                                        scaleX = s
+                                        scaleY = s
+                                        translationY = commentLiftPx * f
                                     }
-                            )
-                        }
-
-                        // 弹幕区固定在「视频画面顶边之上」的黑边里，4 行完整高度始终不被压扁：
-                        // 与画面共用 Center 坐标系。黑边充足时底边贴在画面顶边上方 zoneGap；
-                        // 竖屏长视频黑边不足时区域自动向下扩宽（顶边停在上栏之下、底部落进画面上沿），
-                        // 4 行仍有完整空间，柔和渐变浮层叠在画面上沿也不显突兀。
-                        val laneHeight = (w * 0.062f).coerceIn(22.dp, 28.dp)
-                        val zoneGap = 6.dp
-                        val zoneHeight = laneHeight * 4
-                        // 区域中心相对屏幕中心向上的偏移：理想值让底边贴画面顶边，
-                        // 上限让顶边不高于 h*0.16（顶栏与状态标签之下），不足时自动扩宽
-                        val idealCenterOffset = fitHeight * 0.5f + zoneGap + zoneHeight * 0.5f
-                        val maxCenterOffset = h * 0.5f - h * 0.16f - zoneHeight * 0.5f
-                        val centerOffset = minOf(idealCenterOffset, maxCenterOffset)
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .offset(y = -centerOffset)
-                                .fillMaxWidth()
-                                .height(zoneHeight)
+                                }
                         ) {
-                            DanmakuLayer(
-                                items = danmakuItems,
-                                positionMs = { controller.player.currentPosition },
-                                enabled = danmakuEnabled,
-                                lanes = settings.danmakuLines,
-                                opacity = settings.danmakuOpacity,
-                                blockLevel = settings.danmakuBlockLevel,
-                                blockWords = remember(settings.revision) { settings.blockWords() },
-                                modifier = Modifier.fillMaxSize()
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .size(width = fitWidth, height = fitHeight)
+                            ) {
+                                VideoPlayer(
+                                    player = controller.player,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            scaleX = zoom
+                                            scaleY = zoom
+                                        }
+                                )
+                                // 已有可展示画面前用封面 / 占位盖在播放层之上：既避免黑屏，
+                                // 也遮住切条瞬间 Surface 里残留的上一条画面；就绪后撤下，
+                                // 占位不会在视频画面四周露边
+                                if (!firstFrameReady) {
+                                    VideoPlaceholder(
+                                        video = currentVideo,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+
+                            // 弹幕区固定在「视频画面顶边之上」的黑边里，4 行完整高度始终不被压扁：
+                            // 与画面共用 Center 坐标系。黑边充足时底边贴在画面顶边上方 zoneGap；
+                            // 竖屏长视频黑边不足时区域自动向下扩宽（顶边停在上栏之下、底部落进画面上沿），
+                            // 4 行仍有完整空间；评论区展开时随视频一起淡出。
+                            val laneHeight = (w * 0.062f).coerceIn(22.dp, 28.dp)
+                            val zoneGap = 6.dp
+                            val zoneHeight = laneHeight * 4
+                            // 区域中心相对屏幕中心向上的偏移：理想值让底边贴画面顶边，
+                            // 上限让顶边不高于 h*0.16，不足时自动扩宽
+                            val idealCenterOffset = fitHeight * 0.5f + zoneGap + zoneHeight * 0.5f
+                            val maxCenterOffset = h * 0.5f - h * 0.16f - zoneHeight * 0.5f
+                            val centerOffset = minOf(idealCenterOffset, maxCenterOffset)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .offset(y = -centerOffset)
+                                    .fillMaxWidth()
+                                    .height(zoneHeight)
+                            ) {
+                                DanmakuLayer(
+                                    items = danmakuItems,
+                                    positionMs = { controller.player.currentPosition },
+                                    enabled = danmakuEnabled,
+                                    lanes = settings.danmakuLines,
+                                    opacity = settings.danmakuOpacity,
+                                    blockLevel = settings.danmakuBlockLevel,
+                                    blockWords = remember(settings.revision) { settings.blockWords() },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer { alpha = (1f - commentFraction).coerceIn(0f, 1f) }
+                                )
+                            }
                         }
                     }
 
@@ -877,6 +1004,7 @@ fun FeedScreen(
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
+                            .graphicsLayer { alpha = 1f - commentFraction }
                             .navigationBarsPadding()
                             .padding(end = sidePadding, bottom = contentBottom - railShift)
                             // 列宽固定为统一按钮直径：四个圆心与右上角搜索按钮圆心、
@@ -953,7 +1081,10 @@ fun FeedScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             LiquidGlassSurface(
                                 shape = CircleShape,
-                                onClick = { showComments = true },
+                                onClick = {
+                                    showQualityPicker = false
+                                    showComments = true
+                                },
                                 onBounds = { if (isCurrentPage) updateGlassRect(3, it) },
                                 modifier = Modifier.size(controlSize)
                             ) {
@@ -1035,6 +1166,7 @@ fun FeedScreen(
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
+                            .graphicsLayer { alpha = 1f - commentFraction }
                             .navigationBarsPadding()
                             .padding(
                                 start = sidePadding,
@@ -1063,8 +1195,13 @@ fun FeedScreen(
                             )
                             Spacer(Modifier.padding(horizontal = 4.dp))
                             Text(
-                                text = "BiliFlow · 示例音频",
-                                style = countStyle.copy(shadow = Shadow(Color.Black.copy(alpha = 0.6f), blurRadius = 3f))
+                                // 音频信息按当前视频从官方 tag 接口获取；无 BGM 时回退为视频原声
+                                text = currentBgm?.let { "BGM · $it" }
+                                    ?: currentVideo.author.takeIf { it.isNotBlank() }?.let { "原声 · @$it" }
+                                    ?: "原声",
+                                style = countStyle.copy(shadow = Shadow(Color.Black.copy(alpha = 0.6f), blurRadius = 3f)),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         // 手势提示文案已移除，留白由下方胶囊行与进度条上移补齐
@@ -1142,6 +1279,7 @@ fun FeedScreen(
                                 onClick = { controller.togglePlay() },
                                 modifier = Modifier
                                     .align(Alignment.Center)
+                                    .graphicsLayer { alpha = 1f - commentFraction }
                                     .size(playButtonSize)
                             ) {
                                 Icon(
@@ -1155,10 +1293,14 @@ fun FeedScreen(
                         PlaybackState.Buffering, PlaybackState.Loading -> {
                             LiquidGlassSurface(
                                 shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
-                                contentPadding = 8.dp,
-                                modifier = Modifier.align(Alignment.Center)
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .graphicsLayer { alpha = 1f - commentFraction }
                             ) {
-                                Text(text = "缓冲中", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
+                                // 动态三点加载动画取代静态「缓冲中」文字
+                                LoadingDots(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp)
+                                )
                             }
                         }
                         is PlaybackState.Error -> Text(
@@ -1167,6 +1309,7 @@ fun FeedScreen(
                             fontSize = 12.sp,
                             modifier = Modifier
                                 .align(Alignment.Center)
+                                .graphicsLayer { alpha = 1f - commentFraction }
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
@@ -1186,6 +1329,7 @@ fun FeedScreen(
                     horizontalPadding = sidePadding,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .graphicsLayer { alpha = 1f - commentFraction }
                         .navigationBarsPadding()
                         // 与屏幕最下方留出一段区域（抖音式），避开系统手势区
                         .padding(bottom = h * 0.030f)
@@ -1202,6 +1346,9 @@ fun FeedScreen(
                 modifier = Modifier.align(Alignment.Center)
             )
         }
+        if (feedItems.isEmpty() && isLoading) {
+            LoadingDots(modifier = Modifier.align(Alignment.Center), dotSize = 8.dp)
+        }
 
         // 4. 顶部 Bar（左菜单 / 中来源切换 / 右搜索）：三个元素等高、垂直居中，
         //    图标 / 玻璃 / 文字共用统一基准，落在同一水平基线上
@@ -1210,6 +1357,7 @@ fun FeedScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .graphicsLayer { alpha = 1f - commentFraction }
                 .statusBarsPadding()
                 .padding(horizontal = sidePadding, vertical = h * 0.012f),
             verticalAlignment = Alignment.CenterVertically,
@@ -1279,7 +1427,9 @@ fun FeedScreen(
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
-                                ) { source = option }
+                                ) {
+                                    if (!feedSwitching) source = option
+                                }
                                 .padding(horizontal = optionPaddingH),
                             contentAlignment = Alignment.Center
                         ) { label() }
@@ -1303,16 +1453,6 @@ fun FeedScreen(
             }
         }
 
-
-        Text(
-            text = if (activeRepository === fallbackRepository) "M8 · 离线示例" else "M8 · 实时内容",
-            color = BiliFlowTokens.TextMuted,
-            fontSize = 10.sp,
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .statusBarsPadding()
-                .padding(start = sidePadding, top = h * 0.075f)
-        )
 
         // 9. 手势状态提示（临时倍速 / 锁定 / 画面缩放）
         gestureHint?.let { hint ->
@@ -1343,6 +1483,21 @@ fun FeedScreen(
         )
         } // end 底层刷流（可缩放 / 视差容器）
 
+        // 推荐 / 关注 / 热门切换时的轻量加载动画：随淡出进度显现，新内容到位后淡出
+        if (feedSwitching) {
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .zIndex(1f)
+                    .graphicsLayer { alpha = feedTransition.value }
+            ) {
+                Box(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+                    LoadingDots()
+                }
+            }
+        }
+
         // 8. 数据源状态提示（降级 / 登录 / 风控拦截），数秒后自动消失，点击可立即关闭
         LaunchedEffect(notice) {
             if (notice != null) {
@@ -1351,7 +1506,7 @@ fun FeedScreen(
             }
         }
 
-        // 评论区：抖音式 86% 高度面板（底部上滑 / 遮罩淡入 / 可下拉关闭），覆盖层不随页滑动
+        // 评论区：抖音式 60% 高度面板（底部上滑 / 遮罩淡入 / 可下拉关闭），展开时视频缩小上移保留上方画面
         if (currentVideo != null) {
             CommentSheet(
                 video = currentVideo,
@@ -1560,8 +1715,10 @@ fun FeedScreen(
             },
             onOpenDiscover = { showDiscover = true },
             onSelectSource = { selected ->
-                customFeed = null
-                source = selected
+                if (!feedSwitching) {
+                    customFeed = null
+                    source = selected
+                }
             },
             onSelectCustomFeed = { spec -> customFeed = spec },
             onSettingsChanged = {
@@ -1594,9 +1751,9 @@ fun FeedScreen(
             }
         }
 
-        // 12. 画中画：小窗只保留视频画面，遮住全部交互 UI；播放与状态不中断
+        // 12. 画中画：小窗只保留视频画面，遮住全部交互 UI（提到所有覆盖层之上）；播放与状态不中断
         if (pipMode) {
-            Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            Box(modifier = Modifier.fillMaxSize().zIndex(10f).background(Color.Black)) {
                 VideoPlayer(player = controller.player, modifier = Modifier.fillMaxSize())
                 Box(
                     modifier = Modifier

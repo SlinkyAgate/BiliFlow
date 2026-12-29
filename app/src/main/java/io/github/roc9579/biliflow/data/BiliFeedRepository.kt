@@ -625,6 +625,23 @@ class BiliFeedRepository(
         )
     }
 
+    override suspend fun videoBgm(video: VideoItem): String? {
+        if (video.bvid.isEmpty()) return null
+        val cid = if (video.cid > 0L) video.cid else view(video.bvid)?.optLong("cid") ?: 0L
+        val params = buildMap {
+            put("bvid", video.bvid)
+            if (cid > 0L) put("cid", cid.toString())
+        }
+        val data = api.get(BiliEndpoints.ARCHIVE_TAGS, params).optJSONArray("data") ?: return null
+        for (i in 0 until data.length()) {
+            val tag = data.optJSONObject(i) ?: continue
+            if (tag.optString("tag_type") == "bgm") {
+                extractBgmTitle(tag.optString("tag_name"))?.let { return it }
+            }
+        }
+        return null
+    }
+
     override suspend fun interactionState(video: VideoItem): InteractionState {
         if (!credentials.isLoggedIn || video.bvid.isEmpty()) return InteractionState()
         var liked = false
@@ -974,4 +991,16 @@ class BiliFeedRepository(
         startsWith("http://") -> replaceFirst("http://", "https://")
         else -> this
     }
+}
+
+/**
+ * 从官方 BGM 标签名中提取曲名：官方常见格式为「发现《曲名》」，
+ * 没有书名号时退回去掉前缀「发现」后的原始文案；空文本返回 null。
+ */
+internal fun extractBgmTitle(raw: String?): String? {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return null
+    val inBrackets = Regex("《(.+?)》").find(text)?.groupValues?.getOrNull(1)?.trim()
+    return inBrackets?.takeIf { it.isNotEmpty() }
+        ?: text.removePrefix("发现").trim().takeIf { it.isNotEmpty() }
 }

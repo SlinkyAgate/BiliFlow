@@ -2,7 +2,9 @@ package io.github.roc9579.biliflow
 
 import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import androidx.activity.ComponentActivity
@@ -10,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.view.WindowCompat
+import io.github.roc9579.biliflow.data.SettingsStore
 import io.github.roc9579.biliflow.player.PlaybackService
 import io.github.roc9579.biliflow.ui.feed.FeedScreen
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTheme
@@ -17,6 +20,7 @@ import io.github.roc9579.biliflow.ui.theme.BiliFlowTheme
 class MainActivity : ComponentActivity() {
 
     private val pipMode = mutableStateOf(false)
+    private val settings by lazy { SettingsStore(applicationContext) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -31,14 +35,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** 用户按 Home / 上滑离开时进入画中画，继续由前台服务承载播放。 */
+    /** 用户按 Home / 上滑离开时进入画中画：默认关闭，仅设置中主动开启后生效。 */
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (!isInPictureInPictureMode) {
+        if (!settings.pipEnabled) return
+        if (isInPictureInPictureMode || isFinishing || isDestroyed) return
+        val supportsPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        if (!supportsPip) return
+        try {
             val params = PictureInPictureParams.Builder()
                 .setAspectRatio(Rational(16, 9))
                 .build()
             enterPictureInPictureMode(params)
+        } catch (_: Exception) {
+            // 系统不支持或当前状态不允许小窗时静默留在后台，不影响播放服务
         }
     }
 

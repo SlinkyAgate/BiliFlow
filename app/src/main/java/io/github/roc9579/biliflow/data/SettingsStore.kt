@@ -23,6 +23,11 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_PLAY_NEXT, true)
         set(value) { prefs.edit().putBoolean(KEY_AUTO_PLAY_NEXT, value).apply(); bump() }
 
+    /** 画中画小窗：默认关闭，仅在用户于设置中主动开启后离开应用才进入小窗。 */
+    var pipEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PIP_ENABLED, false)
+        set(value) { prefs.edit().putBoolean(KEY_PIP_ENABLED, value).apply(); bump() }
+
     /** 默认清晰度 qn，0 表示自动（由平台本次下发档位决定）。 */
     var defaultQuality: Int
         get() = prefs.getInt(KEY_DEFAULT_QUALITY, 0)
@@ -175,6 +180,7 @@ class SettingsStore(context: Context) {
 
     private companion object {
         const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
+        const val KEY_PIP_ENABLED = "pip_enabled"
         const val KEY_DEFAULT_QUALITY = "default_quality"
         const val KEY_DANMAKU_ENABLED = "danmaku_enabled"
         const val KEY_DANMAKU_OPACITY = "danmaku_opacity"

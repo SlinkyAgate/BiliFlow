@@ -14,7 +14,10 @@ fun VideoPlayer(player: ExoPlayer, modifier: Modifier = Modifier) {
     AndroidView(
         modifier = modifier,
         factory = { context ->
-            LayoutInflater.from(context).inflate(R.layout.player_texture_view, null) as PlayerView
+            (LayoutInflater.from(context).inflate(R.layout.player_texture_view, null) as PlayerView).apply {
+                // 关闭首帧渲染前的黑色快门，让下层的封面 / 占位画面透出，避免加载阶段黑屏
+                setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+            }
         },
         update = { view ->
             if (view.player != player) {

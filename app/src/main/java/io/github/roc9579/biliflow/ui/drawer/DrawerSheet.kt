@@ -394,6 +394,15 @@ private fun SettingsPage(
         }
         Spacer(Modifier.height(10.dp))
         SettingSwitchRow(
+            title = "画中画小窗",
+            subtitle = "离开应用时自动进入小窗继续播放（默认关闭）",
+            checked = settings.pipEnabled
+        ) {
+            settings.pipEnabled = it
+            onChanged()
+        }
+        Spacer(Modifier.height(10.dp))
+        SettingSwitchRow(
             title = "预加载下一条",
             subtitle = "提前解析下一条播放地址，切页更顺畅",
             checked = settings.preloadEnabled
@@ -591,7 +600,7 @@ private fun SettingSwitchRow(
 private fun AboutPage(onBack: () -> Unit) {
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         SubPageHeader("关于 BiliFlow", onBack)
-        Text("版本 0.7.1 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
+        Text("版本 0.8.0 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
         Spacer(Modifier.height(12.dp))
         AboutBlock(
             "非官方声明",

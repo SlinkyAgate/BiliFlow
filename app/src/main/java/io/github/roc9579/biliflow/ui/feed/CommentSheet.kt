@@ -104,6 +104,9 @@ private val Emojis = listOf(
     "🤔", "😅", "🥺", "👏", "🙏", "[doge]", "[笑哭]", "[打call]"
 )
 
+/** 评论区面板占屏高比例：比旧版 86% 更矮，上方保留 40% 视频画面（抖音式上下分屏）。 */
+internal const val CommentSheetHeightFraction = 0.60f
+
 /** 抖音式评论区配色：近黑蓝底、纯白正文、灰蓝辅助信息，点赞沿用 B 站粉。 */
 private val CommentBackground = Color(0xFF161823)
 private val CommentText = Color(0xFFF4F5F8)
@@ -112,7 +115,7 @@ private val CommentDivider = Color.White.copy(alpha = 0.07f)
 
 /**
  * 抖音式评论面板：
- * - 底部 86% 高度圆角面板 + 遮罩淡入 + spring 上滑，支持下拉关闭；不打断视频播放
+ * - 底部 60% 高度圆角面板 + 遮罩淡入 + spring 上滑，支持下拉关闭；展开时上方保留视频画面并缩小上移
  * - 顶部居中「X 条评论」+ 左侧最热 / 最新切换 + 右侧关闭
  * - 主楼展示头像 / 昵称 / 正文 / 时间 / 回复 / 点赞（点赞带弹跳），3 条楼中楼预览，
  *   「展开 N 条回复」按页加载更多；回复任意一条自动定位正确的 root / parent
@@ -168,7 +171,7 @@ fun CommentSheet(
     val dragRaw = remember { mutableFloatStateOf(0f) }
     val dragThresholdPx = with(LocalDensity.current) { 96.dp.toPx() }
     val sheetHeightPx = with(LocalDensity.current) {
-        (LocalConfiguration.current.screenHeightDp * 0.86f).dp.toPx()
+        (LocalConfiguration.current.screenHeightDp * CommentSheetHeightFraction).dp.toPx()
     }
 
     fun dismissSheet() {
@@ -485,8 +488,8 @@ fun CommentSheet(
                         val progress = if (sheetHeightPx > 0f) {
                             (dragOffset.value / sheetHeightPx).coerceIn(0f, 1f)
                         } else 0f
-                        // 遮罩随下拉距离实时变淡（在绘制阶段读取状态，不触发重组）
-                        drawRect(Color.Black.copy(alpha = 0.46f * (1f - progress)))
+                        // 遮罩随下拉距离实时变淡（在绘制阶段读取状态，不触发重组）；整体更轻以保留上方视频画面
+                        drawRect(Color.Black.copy(alpha = 0.30f * (1f - progress)))
                     }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -503,7 +506,7 @@ fun CommentSheet(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .fillMaxHeight(0.86f)
+                .fillMaxHeight(CommentSheetHeightFraction)
         ) {
             Box(
                 modifier = Modifier
