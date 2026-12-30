@@ -7,6 +7,7 @@ import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -26,12 +27,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -62,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -124,6 +130,8 @@ import io.github.roc9579.biliflow.ui.search.SearchScreen
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 import io.github.roc9579.biliflow.ui.theme.IosMotion
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
@@ -181,7 +189,19 @@ fun FeedScreen(
     /** 历史 / 稍后再看 / 收藏夹的有序视频卡片页；null 表示未打开 */
     var showLibrary by remember { mutableStateOf<CustomFeedSpec?>(null) }
     var showQuickActions by remember { mutableStateOf(false) }
-    var showDetail by remember { mutableStateOf(false) }
+    /** 功能面板「发弹幕」独立的输入弹层；视频详情半屏页已移除 */
+    var showDanmakuInput by remember { mutableStateOf(false) }
+    /** 左下详细简介是否展开（默认折叠，抖音式点击展开） */
+    var captionExpanded by remember { mutableStateOf(false) }
+    /** 每个视频的官方简介 / 发布时间 / 播放量，来自 view 接口 */
+    val captionMeta = remember { mutableStateMapOf<String, VideoCaptionMeta>() }
+    /** 每个视频的实时「xx 人正在看」文案，来自 /x/player/online/total */
+    val onlineCounts = remember { mutableStateMapOf<String, String>() }
+    /** 展开简介下方按需加载的官方相关推荐 */
+    val relatedCache = remember { mutableStateMapOf<String, List<VideoItem>>() }
+    /** 长按点赞一键三连的蓄力进度（0..1） */
+    var tripleCharge by remember { mutableFloatStateOf(0f) }
+    var tripleCharging by remember { mutableStateOf(false) }
     var showAuthorSheet by remember { mutableStateOf<AuthorTarget?>(null) }
     // 来源 / 临时刷流切换：整页水平弹簧滑动；切换瞬间抓取当前视频帧作为旧页冻结底图，
     // 新页带内容从对应方向滑入覆盖并在其上方轻微视差，全程不露黑底、不闪清晰封面
@@ -691,11 +711,11 @@ fun FeedScreen(
         }
     }
 
-    // 任何遮挡视频的大页面（抽屉 / 设置 / 关于 / 搜索 / 账号 / 更多面板 / 视频详情 / 作者页）
+    // 任何遮挡视频的大页面（抽屉 / 设置 / 关于 / 搜索 / 账号 / 发弹幕 / 作者页）
     // 打开时立即暂停播放并在页面打开期间持续保持暂停；返回后由用户主动点击播放（不自动续播）
     // 长按中间弹出的「更多」功能面板是半屏轻操作，视频继续播放，不纳入暂停条件
     val obscuresVideo = showDrawer || showSearch || showLibrary != null || showAccountSheet ||
-        showDetail || showAuthorSheet != null
+        showDanmakuInput || showAuthorSheet != null
     LaunchedEffect(obscuresVideo, playbackState) {
         if (obscuresVideo) {
             val player = controller.player
@@ -760,23 +780,49 @@ fun FeedScreen(
         }
     }
 
-    // 切到当前视频后用官方 view 接口补全评论数 / 点赞数（免登录），
-    // 让右侧栏计数在打开评论区之前就是真实值，并随之后评论增删实时更新
+    // 切到当前视频后用官方 view 接口一次补全：详细简介 / 发布时间 / 播放量 / 分 P / 点赞与评论计数，
+    // 让文案区与右侧栏在打开任何附加页面之前就拿到真实数据
     LaunchedEffect(currentVideo?.id, activeRepository) {
         val video = currentVideo ?: return@LaunchedEffect
-        val stat = try {
-            activeRepository.videoStat(video)
+        val detail = try {
+            activeRepository.videoDetail(video)
         } catch (e: Exception) {
             null
         } ?: return@LaunchedEffect
+        captionMeta[video.id] = VideoCaptionMeta(
+            desc = detail.desc,
+            pubdate = detail.pubdate,
+            viewCount = detail.stat.view
+        )
+        if (detail.pages.isNotEmpty()) pageParts = detail.pages
         updateVideoCounts(
             videoId = video.id,
-            commentCount = stat.reply,
-            likeCount = if (video.id in locallyToggledLikes) null else stat.like.takeIf { it > 0 }
+            commentCount = detail.stat.reply,
+            likeCount = if (video.id in locallyToggledLikes) null else detail.stat.like.takeIf { it > 0 }
         )
     }
 
-    // 切换视频时恢复原始画面缩放、清除手势提示并回到自动清晰度
+    // 实时「xx 人正在看」：与官方 Web 播放器一致，按 30 秒时间窗刷新
+    LaunchedEffect(currentVideo?.id, partCid, activeRepository) {
+        val base = currentVideo ?: return@LaunchedEffect
+        val video = if (partCid > 0L) base.copy(cid = partCid) else base
+        while (isActive) {
+            try {
+                activeRepository.onlineCount(video)?.let { onlineCounts[base.id] = it }
+            } catch (_: Exception) { }
+            delay(30_000L)
+        }
+    }
+
+    // 展开详细简介后才按需加载官方相关推荐，整合在简介下方
+    LaunchedEffect(captionExpanded, currentVideo?.id, activeRepository) {
+        val video = currentVideo ?: return@LaunchedEffect
+        if (!captionExpanded || video.bvid.isEmpty() || relatedCache.containsKey(video.id)) return@LaunchedEffect
+        val list = try { activeRepository.related(video) } catch (e: Exception) { emptyList() }
+        if (list.isNotEmpty()) relatedCache[video.id] = list
+    }
+
+    // 切换视频时恢复原始画面缩放、清除手势提示、折叠简介并回到自动清晰度
     LaunchedEffect(currentVideo?.id) {
         zoom = 1f
         gestureHint = null
@@ -784,12 +830,12 @@ fun FeedScreen(
         currentQn = 0
         qualityOptions = emptyList()
         showQualityPicker = false
+        captionExpanded = false
+        tripleCharging = false
+        tripleCharge = 0f
         danmakuItems = emptyList()
         partCid = 0L
-        val v = currentVideo
-        pageParts = if (v != null && v.bvid.isNotEmpty()) {
-            try { activeRepository.pageList(v) } catch (e: Exception) { emptyList() }
-        } else emptyList()
+        pageParts = emptyList()
     }
 
     // 切到新视频或切换分 P 时解析播放地址；不把 source 作为 key，
@@ -978,6 +1024,39 @@ fun FeedScreen(
         }
     }
 
+    /** 长按点赞触发的官方一键三连（点赞 + 投 2 币 + 收藏），复用现有登录与错误提示入口。 */
+    fun performTriple() {
+        val video = currentVideo ?: return
+        performInteraction("已一键三连") {
+            activeRepository.tripleAction(video).also {
+                likedIds = likedIds + video.id
+                coinedIds = coinedIds + video.id
+                favedIds = favedIds + video.id
+                interaction = InteractionState(true, true, 2, true)
+                locallyToggledLikes = locallyToggledLikes + video.id
+                updateVideoCounts(video.id, likeCount = (video.likeCount + 1).coerceAtLeast(0))
+            }
+        }
+    }
+
+    /** 长按点赞蓄力动画：点赞 / 投币 / 收藏依次点亮，走满即提交一键三连 */
+    fun startTripleCharge() {
+        if (tripleCharging) return
+        if (!activeRepository.isLoggedIn) {
+            notice = "该操作需要登录后才能使用"
+            showAccountSheet = true
+            return
+        }
+        tripleCharging = true
+        scope.launch {
+            val charge = Animatable(0f)
+            charge.animateTo(1f, animationSpec = tween(700)) { tripleCharge = value }
+            tripleCharging = false
+            tripleCharge = 0f
+            performTriple()
+        }
+    }
+
     // 预加载：提前解析后面两条视频的地址，并用无声播放器池把它们开头约 12s 写进共享磁盘缓存，
     // 滑到任意一条时主播放器直接命中缓存秒开；同时提前把后面几条的封面加载进内存，切页时封面占位即时可见
     LaunchedEffect(currentPage, feedItems, settings.revision, activeRepository) {
@@ -1157,7 +1236,8 @@ fun FeedScreen(
             showComments = false
             showQualityPicker = false
             showQuickActions = false
-            showDetail = false
+            showDanmakuInput = false
+            captionExpanded = false
             showAuthorSheet = null
             showAccountSheet = false
         }
@@ -1633,6 +1713,8 @@ fun FeedScreen(
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
+                            // 层级高于展开简介的深色承托底，保证三连蓄力浮层不被遮住
+                            .zIndex(1f)
                             .graphicsLayer { alpha = 1f - commentFraction }
                             .navigationBarsPadding()
                             .padding(end = sidePadding, bottom = contentBottom - railShift)
@@ -1682,21 +1764,60 @@ fun FeedScreen(
                             Spacer(Modifier.height(countGap))
                             Spacer(Modifier.height(countSlotHeight))
                         }
-                        // 点赞
+                        // 点赞（B 站官方大拇指）：单击点赞 / 取消，长按约 0.7s 蓄力一键三连
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            LiquidGlassSurface(
-                                shape = CircleShape,
-                                onClick = { toggleLike() },
-                                highlighted = liked,
-                                onBounds = { if (isCurrentPage) updateGlassRect(2, it) },
-                                modifier = Modifier.size(controlSize)
-                            ) {
-                                Icon(
-                                    imageVector = if (liked) AppIcons.HeartFilled else AppIcons.HeartOutline,
-                                    contentDescription = "点赞",
-                                    tint = if (liked) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
-                                    modifier = Modifier.size(iconSize)
-                                )
+                            Box(modifier = Modifier.size(controlSize), contentAlignment = Alignment.Center) {
+                                LiquidGlassSurface(
+                                    shape = CircleShape,
+                                    onClick = { toggleLike() },
+                                    onLongPress = { startTripleCharge() },
+                                    highlighted = liked || tripleCharging,
+                                    onBounds = { if (isCurrentPage) updateGlassRect(2, it) },
+                                    modifier = Modifier.size(controlSize)
+                                ) {
+                                    Icon(
+                                        imageVector = if (liked || tripleCharge >= 0.12f) AppIcons.ThumbUpFilled else AppIcons.ThumbUpOutline,
+                                        contentDescription = "点赞，长按一键三连",
+                                        tint = if (liked || tripleCharging) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
+                                        modifier = Modifier.size(iconSize)
+                                    )
+                                }
+                                if (tripleCharging) {
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        drawArc(
+                                            color = BiliFlowTokens.BiliPink,
+                                            startAngle = -90f,
+                                            sweepAngle = 360f * tripleCharge.coerceIn(0f, 1f),
+                                            useCenter = false,
+                                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                                        )
+                                    }
+                                    // 三连蓄力浮层：点赞 / 投币 / 收藏依次点亮
+                                    Row(
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .offset(x = -controlSize * 1.05f, y = -controlSize * 0.62f)
+                                            .requiredWidth(92.dp)
+                                            .clip(RoundedCornerShape(24.dp))
+                                            .background(BiliFlowTokens.Surface.copy(alpha = 0.92f))
+                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        listOf(
+                                            AppIcons.ThumbUpFilled to 0.12f,
+                                            AppIcons.Coin to 0.42f,
+                                            AppIcons.StarFilled to 0.72f
+                                        ).forEach { (icon, threshold) ->
+                                            Icon(
+                                                imageVector = icon,
+                                                contentDescription = null,
+                                                tint = if (tripleCharge >= threshold) BiliFlowTokens.BiliPink else BiliFlowTokens.TextMuted,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             Spacer(Modifier.height(countGap))
                             Box(modifier = Modifier.height(countSlotHeight), contentAlignment = Alignment.Center) {
@@ -1792,7 +1913,7 @@ fun FeedScreen(
                         }
                     }
 
-                    // 6. 左下作者与文案（抖音式直接压在画面上，不加大卡片）
+                    // 6. 左下作者与文案（抖音式直接压在画面上；展开简介时垫半透明深色底保证可读性）
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
@@ -1803,19 +1924,215 @@ fun FeedScreen(
                                 bottom = contentBottom,
                                 end = sidePadding + controlSize + controlGap
                             )
+                            // 放在 padding 之后：只给文案自身尺寸外扩深色圆角底，不遮住视频与右侧栏
+                            .then(
+                                if (captionExpanded) Modifier.drawBehind {
+                                    drawRoundRect(
+                                        color = Color(0xD9171019),
+                                        topLeft = Offset(-10.dp.toPx(), -8.dp.toPx()),
+                                        size = androidx.compose.ui.geometry.Size(
+                                            size.width + 20.dp.toPx(),
+                                            size.height + 16.dp.toPx()
+                                        ),
+                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(16.dp.toPx())
+                                    )
+                                } else Modifier
+                            )
                     ) {
                         Text(text = "@${currentVideo.author}", style = authorStyle)
-                        Spacer(Modifier.height(h * 0.008f))
+                        Spacer(Modifier.height(h * 0.006f))
+                        val meta = captionMeta[currentVideo.id]
+                        // B 站有大量视频把简介填成 "-" / "。" 等纯占位符，这类视为无简介
+                        val desc = meta?.desc.orEmpty().trim()
+                            .takeIf { raw -> raw.any { ch -> ch.isLetterOrDigit() } }.orEmpty()
+                        val onlineText = onlineCounts[currentVideo.id]
+                        val infoLine = listOfNotNull(
+                            meta?.pubdate?.takeIf { it > 0L }?.let { formatPublishDate(it) },
+                            onlineText?.let { "${it}人正在看" }
+                        ).joinToString(" · ")
                         Text(
                             text = currentVideo.title,
                             style = captionTextStyle,
                             maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
-                            ) { showDetail = true }
+                            ) { if (!captionExpanded && desc.isNotEmpty()) captionExpanded = true }
                         )
-                        Spacer(Modifier.height(h * 0.010f))
+                        // 官方视频信息行：发布时间 · 多少人正在看（每 30 秒刷新）
+                        if (infoLine.isNotEmpty()) {
+                            Spacer(Modifier.height(h * 0.004f))
+                            Text(
+                                text = infoLine,
+                                style = countStyle.copy(fontSize = 10.sp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        // 详细简介：默认折叠 2 行，像抖音一样点「展开」查看完整简介；
+                        // 展开区内整合分 P 选集与官方相关推荐，不再单独弹出视频详情半屏页
+                        if (desc.isNotEmpty() || captionExpanded) {
+                            if (captionExpanded) {
+                                Spacer(Modifier.height(h * 0.004f))
+                                Column(
+                                    modifier = Modifier
+                                        .animateContentSize(tween(260))
+                                        .heightIn(max = h * 0.38f)
+                                        .verticalScroll(rememberScrollState())
+                                ) {
+                                    if (desc.isNotEmpty()) {
+                                        Text(
+                                            text = desc,
+                                            style = countStyle.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                                            color = BiliFlowTokens.TextPrimary
+                                        )
+                                    }
+                                    if (meta != null && meta.viewCount > 0) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = "${formatCount(meta.viewCount)}次播放",
+                                            color = BiliFlowTokens.TextMuted,
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                    // 分 P 选集：直接切换当前视频的 cid
+                                    if (pageParts.size > 1) {
+                                        Spacer(Modifier.height(10.dp))
+                                        Text(
+                                            "选集 · ${pageParts.size}P",
+                                            color = BiliFlowTokens.TextPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        pageParts.take(30).forEach { part ->
+                                            val active = (if (partCid > 0L) partCid else pageParts.first().cid) == part.cid
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(if (active) BiliFlowTokens.BiliPink.copy(alpha = 0.18f) else BiliFlowTokens.SurfaceElevated)
+                                                    .clickable(
+                                                        interactionSource = remember { MutableInteractionSource() },
+                                                        indication = null
+                                                    ) { partCid = part.cid }
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    "P${part.page}",
+                                                    color = if (active) BiliFlowTokens.BiliPink else BiliFlowTokens.TextMuted,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    part.part.ifEmpty { "第 ${part.page} 集" },
+                                                    color = BiliFlowTokens.TextPrimary,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                            Spacer(Modifier.height(4.dp))
+                                        }
+                                    }
+                                    // 官方相关推荐：点任意一条直接把整组推荐接入刷流并定位
+                                    val related = relatedCache[currentVideo.id].orEmpty()
+                                    if (related.isNotEmpty()) {
+                                        Spacer(Modifier.height(10.dp))
+                                        Text(
+                                            "相关推荐",
+                                            color = BiliFlowTokens.TextPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        related.take(10).forEach { item ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable(
+                                                        interactionSource = remember { MutableInteractionSource() },
+                                                        indication = null
+                                                    ) {
+                                                        openCustomFeed(
+                                                            CustomFeedSpec.Related(
+                                                                currentVideo.bvid,
+                                                                currentVideo.title.take(12)
+                                                            ),
+                                                            item.id
+                                                        )
+                                                        captionExpanded = false
+                                                    }
+                                                    .padding(vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                AsyncImage(
+                                                    model = item.coverUrl,
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .size(width = 74.dp, height = 44.dp)
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(BiliFlowTokens.SurfaceElevated)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        item.title,
+                                                        color = BiliFlowTokens.TextPrimary,
+                                                        fontSize = 11.sp,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        "@${item.author}",
+                                                        color = BiliFlowTokens.TextMuted,
+                                                        fontSize = 9.sp,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "收起",
+                                    color = BiliFlowTokens.BiliPink,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { captionExpanded = false }
+                                )
+                            } else if (desc.isNotEmpty()) {
+                                Spacer(Modifier.height(h * 0.003f))
+                                Text(
+                                    text = desc,
+                                    style = countStyle.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { captionExpanded = true }
+                                )
+                                Text(
+                                    text = "展开",
+                                    color = BiliFlowTokens.BiliPink,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { captionExpanded = true }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(h * 0.005f))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Filled.MusicNote,
@@ -1835,7 +2152,7 @@ fun FeedScreen(
                             )
                         }
                         // 手势提示文案已移除，留白由下方胶囊行与进度条上移补齐
-                        Spacer(Modifier.height(h * 0.010f))
+                        Spacer(Modifier.height(h * 0.008f))
                         // 弹幕开关与画质调节独立成行：两个等高同款胶囊，间距沿用统一基准
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1843,11 +2160,11 @@ fun FeedScreen(
                         ) {
                             LiquidGlassSurface(
                                 shape = RoundedCornerShape(BiliFlowTokens.Capsule),
-                        onClick = {
-                            danmakuEnabled = !danmakuEnabled
-                            settings.danmakuEnabled = danmakuEnabled
-                        },
-                        highlighted = danmakuEnabled
+                                onClick = {
+                                    danmakuEnabled = !danmakuEnabled
+                                    settings.danmakuEnabled = danmakuEnabled
+                                },
+                                highlighted = danmakuEnabled
                             ) {
                                 Text(
                                     text = if (danmakuEnabled) "弹幕 开" else "弹幕 关",
@@ -1875,18 +2192,18 @@ fun FeedScreen(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                                 )
                             }
-                            // 多 P 视频显示选集入口，点击进详情页选集；播完当前 P 自动接下一 P
+                            // 多 P 视频显示选集入口，点击展开文案区里的选集列表；播完当前 P 自动接下一 P
                             if (pageParts.size > 1) {
                                 val partIndex = (if (partCid > 0L) pageParts.indexOfFirst { it.cid == partCid } else 0)
                                     .coerceAtLeast(0) + 1
                                 LiquidGlassSurface(
                                     shape = RoundedCornerShape(BiliFlowTokens.Capsule),
-                                    onClick = { showDetail = true },
-                                    highlighted = partCid > 0L
+                                    onClick = { captionExpanded = true },
+                                    highlighted = partCid > 0L || captionExpanded
                                 ) {
                                     Text(
                                         text = "选集 $partIndex/${pageParts.size}",
-                                        color = if (partCid > 0L) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
+                                        color = if (partCid > 0L || captionExpanded) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
@@ -2184,29 +2501,15 @@ fun FeedScreen(
             )
         }
 
-        // 10a. 长按中间 1/3 弹出的抖音式「更多」网格面板：B 站互动 + 本地快捷项
+        // 10a. 长按中间 1/3 弹出的抖音式「更多」网格面板：仅保留与右侧栏 / 文案区不重复的 9 项
         if (showQuickActions && currentVideo != null) {
             QuickActionPanel(
                 title = currentVideo.title,
                 bvid = currentVideo.bvid,
-                danmakuEnabled = danmakuEnabled,
-                speed = playbackSpeed,
                 loggedIn = activeRepository.isLoggedIn,
                 interaction = interaction,
                 onDismiss = { showQuickActions = false },
                 onNotice = { notice = it },
-                onToggleDanmaku = {
-                    danmakuEnabled = !danmakuEnabled
-                    settings.danmakuEnabled = danmakuEnabled
-                },
-                onCycleSpeed = {
-                    val nextIndex = SpeedOptions
-                        .indexOfFirst { it >= playbackSpeed - 0.01f }
-                        .let { if (it == -1) 0 else (it + 1) % SpeedOptions.size }
-                    speedLocked = false
-                    playbackSpeed = SpeedOptions[nextIndex]
-                },
-                onLike = { toggleLike() },
                 onCoin = {
                     val video = currentVideo
                     performInteraction("已投币 1 枚") {
@@ -2226,36 +2529,18 @@ fun FeedScreen(
                         }
                     }
                 },
-                onTriple = {
-                    val video = currentVideo
-                    performInteraction("已一键三连") {
-                        activeRepository.tripleAction(video).also {
-                            likedIds = likedIds + video.id
-                            coinedIds = coinedIds + video.id
-                            favedIds = favedIds + video.id
-                            interaction = InteractionState(true, true, 2, true)
-                        }
-                    }
-                },
                 onWatchLater = {
                     performInteraction("已加入稍后再看") { activeRepository.addWatchLater(currentVideo) }
                 },
                 onShare = {
                     scope.launch { activeRepository.share(currentVideo) }
                 },
-                onOpenDetail = { showDetail = true },
-                onOpenRelated = {
-                    openCustomFeed(CustomFeedSpec.Related(currentVideo.bvid, currentVideo.title.take(12)))
-                },
-                onSendDanmaku = {
-                    showDetail = true
-                    notice = "在视频详情页可以发送弹幕"
-                },
+                onSendDanmaku = { showDanmakuInput = true },
                 onNotInterested = {
                     val video = currentVideo
                     dislikedIds = dislikedIds + video.id
                     feedItems = feedItems.filter { it.id != video.id }
-                    notice = "已减少此类内容推荐"
+                    notice = "已标记为不喜欢"
                 },
                 onRefreshFeed = {
                     scope.launch {
@@ -2268,28 +2553,17 @@ fun FeedScreen(
             )
         }
 
-        // 10a-2. 视频详情半屏页：统计 / 简介 / 分 P 选集 / 发弹幕 / 相关推荐
-        if (showDetail && currentVideo != null) {
-            VideoDetailSheet(
-                video = currentVideo,
-                repository = activeRepository,
+        // 10a-2. 功能面板「发弹幕」独立输入弹层：不用再打开视频详情页打断刷流
+        if (showDanmakuInput && currentVideo != null) {
+            val video = currentVideo
+            SendDanmakuSheet(
+                title = video.title,
                 loggedIn = activeRepository.isLoggedIn,
                 currentPositionMs = controller.player.currentPosition,
-                onDismiss = { showDetail = false },
+                onDismiss = { showDanmakuInput = false },
                 onNotice = { notice = it },
-                onOpenRelatedFeed = { spec, videoId ->
-                    openCustomFeed(spec, videoId)
-                    showDetail = false
-                },
-                onPlayPart = { part: PagePart ->
-                    partCid = part.cid
-                    showDetail = false
-                    notice = "已切换到 P${part.page} · ${part.part}"
-                },
-                onOpenLogin = {
-                    showDetail = false
-                    showAccountSheet = true
-                }
+                onSend = { text, progressMs -> activeRepository.sendDanmaku(video, text, progressMs) },
+                onOpenLogin = { showAccountSheet = true }
             )
         }
 
@@ -2447,4 +2721,21 @@ private val SpeedOptions = listOf(0.75f, 1f, 1.25f, 1.5f, 2f, 3f)
 private fun formatCount(count: Int): String = when {
     count >= 10000 -> "%.1f万".format(count / 10000.0)
     else -> count.toString()
+}
+
+/** 当前视频的官方文案元信息（简介 / 发布时间 / 播放量）。 */
+private data class VideoCaptionMeta(
+    val desc: String = "",
+    val pubdate: Long = 0L,
+    val viewCount: Int = 0
+)
+
+/** 官方风格发布时间：同年显示 MM-dd，跨年显示 yyyy-MM-dd。 */
+private fun formatPublishDate(epochSec: Long): String {
+    val date = java.util.Date(epochSec * 1000L)
+    val now = java.util.Calendar.getInstance()
+    val cal = java.util.Calendar.getInstance().apply { time = date }
+    val pattern = if (cal.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR))
+        "MM-dd" else "yyyy-MM-dd"
+    return java.text.SimpleDateFormat(pattern, java.util.Locale.CHINA).format(date)
 }

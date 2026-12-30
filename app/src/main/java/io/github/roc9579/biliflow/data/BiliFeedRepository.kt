@@ -652,6 +652,25 @@ class BiliFeedRepository(
         )
     }
 
+    override suspend fun onlineCount(video: VideoItem): String? {
+        if (video.bvid.isEmpty()) return null
+        val cid = if (video.cid > 0L) video.cid else view(video.bvid)?.optLong("cid") ?: 0L
+        if (cid <= 0L) return null
+        // 官方 Web 播放器以 30 秒时间窗统计实时在看人数
+        val ts = (System.currentTimeMillis() / 1000L / 30L).toString()
+        val data = api.get(
+            BiliEndpoints.ONLINE_TOTAL,
+            mapOf(
+                "bvid" to video.bvid,
+                "cid" to cid.toString(),
+                "ts" to ts
+            )
+        ).optJSONObject("data") ?: return null
+        if (data.optJSONObject("show_switch")?.optBoolean("total", true) == false) return null
+        return data.optString("total")
+            .takeIf { it.isNotBlank() && it != "null" && it != "0" }
+    }
+
     override suspend fun videoBgm(video: VideoItem): String? {
         if (video.bvid.isEmpty()) return null
         val cid = if (video.cid > 0L) video.cid else view(video.bvid)?.optLong("cid") ?: 0L

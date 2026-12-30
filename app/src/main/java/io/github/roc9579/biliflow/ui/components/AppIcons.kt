@@ -79,14 +79,79 @@ object AppIcons {
         }.build()
     }
 
-    /** 实心爱心：已点赞状态。 */
+    /** 实心爱心：评论区点赞状态。 */
     val HeartFilled: ImageVector by lazy {
         heartIcon("HeartFilled", filled = true)
     }
 
-    /** 空心爱心：未点赞状态，描边粗细与菜单 / 放大镜 / 评论图标一致。 */
+    /** 空心爱心：评论区未点赞状态，描边粗细与菜单 / 放大镜 / 评论图标一致。 */
     val HeartOutline: ImageVector by lazy {
         heartIcon("HeartOutline", filled = false)
+    }
+
+    /** B 站官方点赞：朝上的大拇指（实心，已点赞）。 */
+    val ThumbUpFilled: ImageVector by lazy {
+        thumbIcon("ThumbUpFilled", filled = true, down = false)
+    }
+
+    /** B 站官方点赞：朝上的大拇指（线性，未点赞）。 */
+    val ThumbUpOutline: ImageVector by lazy {
+        thumbIcon("ThumbUpOutline", filled = false, down = false)
+    }
+
+    /** B 站官方「不喜欢」：朝下的大拇指（线性）。 */
+    val ThumbDownOutline: ImageVector by lazy {
+        thumbIcon("ThumbDownOutline", filled = false, down = true)
+    }
+
+    /** B 站官方投币：圆形硬币内嵌「币」字。 */
+    val Coin: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Coin",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(2.7f, 12f)
+                arcTo(9.3f, 9.3f, 0f, true, true, 21.3f, 12f)
+                arcTo(9.3f, 9.3f, 0f, true, true, 2.7f, 12f)
+                close()
+            }
+            // 简化「币」字：顶横 + 「巾」部 + 中竖
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(8.1f, 8.1f); lineTo(15.9f, 8.1f)
+                moveTo(12f, 6.3f); lineTo(12f, 17.7f)
+                moveTo(9.4f, 10.6f)
+                lineTo(14.6f, 10.6f)
+                lineTo(14.6f, 14.6f)
+                quadTo(14.6f, 16.2f, 13f, 16.2f)
+                lineTo(11f, 16.2f)
+                quadTo(9.4f, 16.2f, 9.4f, 14.6f)
+                close()
+            }
+        }.build()
+    }
+
+    /** B 站官方收藏：五角星（实心，已收藏）。 */
+    val StarFilled: ImageVector by lazy {
+        starIcon("StarFilled", filled = true)
+    }
+
+    /** B 站官方收藏：五角星（线性，未收藏）。 */
+    val StarOutline: ImageVector by lazy {
+        starIcon("StarOutline", filled = false)
     }
 
     private fun heartIcon(name: String, filled: Boolean): ImageVector =
@@ -111,6 +176,82 @@ object AppIcons {
                 curveTo(12.6f, 5.1f, 14f, 4.2f, 15.7f, 4.2f)
                 curveTo(18.5f, 4.2f, 20.8f, 6.4f, 20.8f, 9.3f)
                 curveTo(20.8f, 15.2f, 12.5f, 20.4f, 12f, 20.4f)
+                close()
+            }
+        }.build()
+
+    /**
+     * B 站点赞 / 不喜欢大拇指：左侧独立腕部 + 右侧拇指与四指连体掌部。
+     * [down] 时把全部纵坐标按 24 中轴镜像，得到与点赞严格对称的「不喜欢」图标。
+     */
+    private fun thumbIcon(name: String, filled: Boolean, down: Boolean): ImageVector {
+        fun fy(y: Float): Float = if (down) 24f - y else y
+        return ImageVector.Builder(
+            name = name,
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            val pathBuilder: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit = {
+                // 腕部
+                moveTo(2.5f, fy(10.6f))
+                lineTo(6.1f, fy(10.6f))
+                lineTo(6.1f, fy(19.8f))
+                lineTo(3.4f, fy(19.8f))
+                quadTo(2.5f, fy(19.8f), 2.5f, fy(18.9f))
+                close()
+                // 拇指与四指掌部
+                moveTo(7.2f, fy(10.6f))
+                lineTo(11.4f, fy(3.6f))
+                quadTo(12.5f, fy(1.9f), 14.4f, fy(2.3f))
+                quadTo(15.9f, fy(2.6f), 15.9f, fy(4.4f))
+                lineTo(15.5f, fy(6.9f))
+                lineTo(19.1f, fy(6.9f))
+                quadTo(21.4f, fy(6.9f), 21.9f, fy(9.1f))
+                lineTo(23f, fy(15.3f))
+                quadTo(23.4f, fy(17.6f), 21.8f, fy(19f))
+                quadTo(21f, fy(19.8f), 19.8f, fy(19.8f))
+                lineTo(7.2f, fy(19.8f))
+                close()
+            }
+            path(
+                fill = if (filled) SolidColor(Color.White) else null,
+                stroke = if (filled) null else SolidColor(Color.White),
+                strokeLineWidth = if (filled) 0f else 1.85f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+                pathBuilder = pathBuilder
+            )
+        }.build()
+    }
+
+    /** B 站收藏五角星：圆角连接，线宽与点赞 / 投币保持一致。 */
+    private fun starIcon(name: String, filled: Boolean): ImageVector =
+        ImageVector.Builder(
+            name = name,
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                fill = if (filled) SolidColor(Color.White) else null,
+                stroke = if (filled) null else SolidColor(Color.White),
+                strokeLineWidth = if (filled) 0f else 1.85f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 3.1f)
+                lineTo(14.75f, 8.7f)
+                lineTo(20.9f, 9.56f)
+                lineTo(16.45f, 13.84f)
+                lineTo(17.54f, 19.94f)
+                lineTo(12f, 17.02f)
+                lineTo(6.46f, 19.94f)
+                lineTo(7.55f, 13.84f)
+                lineTo(3.1f, 9.56f)
+                lineTo(9.25f, 8.7f)
                 close()
             }
         }.build()

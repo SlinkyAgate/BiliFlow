@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,20 +15,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Block
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.MonetizationOn
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarBorder
-import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.WatchLater
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -51,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.roc9579.biliflow.data.model.InteractionState
+import io.github.roc9579.biliflow.ui.components.AppIcons
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 import io.github.roc9579.biliflow.ui.theme.IosSheetDragHandle
 import io.github.roc9579.biliflow.ui.theme.IosSheetScrim
@@ -59,31 +50,24 @@ import io.github.roc9579.biliflow.ui.theme.IosSheetShape
 /**
  * 长按画面中间 1/3 弹出的抖音式「更多」网格面板。
  *
- * M5 起在原来的复制 / 分享 / 弹幕 / 倍速快捷项之上补齐 B 站式互动：
- * 点赞、投币、收藏、一键三连、稍后再看、发弹幕、视频详情、相关推荐、不感兴趣。
- * 账号写操作由调用方在登录态下发起，面板本身只负责展示与分发。
+ * 与右侧栏重复的点赞、一键三连、关闭弹幕、倍速、视频详情、相关推荐均已移除：
+ * 点赞 / 长按点赞一键三连在右侧栏，简介 / 选集 / 相关推荐在左下可展开文案区，
+ * 弹幕开关与倍速保留在左下胶囊与右侧栏。这里只保留投币、收藏、稍后再看、
+ * 分享、复制、发弹幕、不喜欢、换一批 9 项，采用 3×3 均衡排布。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QuickActionPanel(
     title: String,
     bvid: String,
-    danmakuEnabled: Boolean,
-    speed: Float,
     loggedIn: Boolean,
     interaction: InteractionState,
     onDismiss: () -> Unit,
     onNotice: (String) -> Unit,
-    onToggleDanmaku: () -> Unit,
-    onCycleSpeed: () -> Unit,
-    onLike: () -> Unit,
     onCoin: () -> Unit,
     onFavorite: () -> Unit,
-    onTriple: () -> Unit,
     onWatchLater: () -> Unit,
     onShare: () -> Unit,
-    onOpenDetail: () -> Unit,
-    onOpenRelated: () -> Unit,
     onSendDanmaku: () -> Unit,
     onNotInterested: () -> Unit,
     onRefreshFeed: () -> Unit
@@ -113,22 +97,15 @@ fun QuickActionPanel(
 
     val actions = buildList {
         add(ActionItem(
-            if (interaction.liked) io.github.roc9579.biliflow.ui.components.AppIcons.HeartFilled
-            else io.github.roc9579.biliflow.ui.components.AppIcons.HeartOutline,
-            if (interaction.liked) "已点赞" else "点赞",
-            if (interaction.liked) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary
-        ) { onLike() })
-        add(ActionItem(
-            Icons.Filled.MonetizationOn,
+            AppIcons.Coin,
             if (interaction.coined) "已投币" else "投币",
             if (interaction.coined) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary
         ) { onCoin() })
         add(ActionItem(
-            if (interaction.faved) Icons.Filled.Star else Icons.Filled.StarBorder,
+            if (interaction.faved) AppIcons.StarFilled else AppIcons.StarOutline,
             if (interaction.faved) "已收藏" else "收藏",
             if (interaction.faved) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary
         ) { onFavorite() })
-        add(ActionItem(Icons.Filled.Bolt, "一键三连", BiliFlowTokens.BiliPink) { onTriple() })
         add(ActionItem(Icons.Filled.WatchLater, "稍后再看") { onWatchLater() })
         add(ActionItem(Icons.Filled.Share, "分享") { systemShare() })
         add(ActionItem(Icons.Filled.ContentCopy, "复制 BV") {
@@ -138,12 +115,8 @@ fun QuickActionPanel(
             if (bvid.isNotBlank()) copy("https://www.bilibili.com/video/$bvid", "视频链接")
             else onNotice("该视频暂无链接")
         })
-        add(ActionItem(Icons.Filled.Subtitles, if (danmakuEnabled) "关闭弹幕" else "开启弹幕") { onToggleDanmaku() })
-        add(ActionItem(Icons.Filled.Speed, "倍速 ${formatPanelSpeed(speed)}x") { onCycleSpeed() })
         add(ActionItem(Icons.AutoMirrored.Filled.Send, "发弹幕") { onSendDanmaku() })
-        add(ActionItem(Icons.Filled.Info, "视频详情") { onOpenDetail() })
-        add(ActionItem(Icons.Filled.Explore, "相关推荐") { onOpenRelated() })
-        add(ActionItem(Icons.Filled.Block, "不感兴趣") { onNotInterested() })
+        add(ActionItem(AppIcons.ThumbDownOutline, "不喜欢") { onNotInterested() })
         add(ActionItem(Icons.Filled.Refresh, "换一批") { onRefreshFeed() })
     }
 
@@ -177,8 +150,8 @@ fun QuickActionPanel(
             }
             HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Color.White.copy(alpha = 0.08f))
 
-            // 抖音式图标网格：4 列等宽，每格「圆形玻璃底 + 图标 + 文案」
-            actions.chunked(4).forEach { row ->
+            // 3 列等宽网格：每格「图标 + 文案」，9 项正好铺满 3×3，无空位
+            actions.chunked(3).forEach { row ->
                 Row(modifier = Modifier.fillMaxWidth()) {
                     row.forEach { item ->
                         Column(
@@ -192,7 +165,7 @@ fun QuickActionPanel(
                                     item.onClick()
                                     onDismiss()
                                 }
-                                .padding(vertical = 10.dp),
+                                .padding(vertical = 12.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Icon(
@@ -201,7 +174,7 @@ fun QuickActionPanel(
                                 tint = item.tint,
                                 modifier = Modifier.size(24.dp)
                             )
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(7.dp))
                             Text(
                                 text = item.label,
                                 color = BiliFlowTokens.TextMuted,
@@ -212,11 +185,10 @@ fun QuickActionPanel(
                             )
                         }
                     }
-                    // 末行不足 4 列时补空位，保证对齐
-                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(18.dp))
         }
     }
 }
@@ -227,6 +199,3 @@ private data class ActionItem(
     val tint: Color = BiliFlowTokens.TextPrimary,
     val onClick: () -> Unit
 )
-
-private fun formatPanelSpeed(speed: Float): String =
-    "%.2f".format(speed).trimEnd('0').trimEnd('.').ifEmpty { "1" }

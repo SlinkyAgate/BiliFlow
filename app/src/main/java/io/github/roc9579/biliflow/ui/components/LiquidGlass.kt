@@ -4,9 +4,11 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
@@ -39,10 +41,13 @@ import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
  * 真正的边缘透镜折射由 [rememberGlassRefractionEffect] 作用于背后画面层，
  * 这里只负责玻璃本体的通透着色与光泽，避免用粗白描边冒充折射。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LiquidGlassSurface(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    /** 长按回调（如长按点赞一键三连）；与 [onClick] 共存时不会在长按结束后误触发点击 */
+    onLongPress: (() -> Unit)? = null,
     shape: RoundedCornerShape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
     tint: Color = BiliFlowTokens.Surface,
     highlighted: Boolean = false,
@@ -100,14 +105,19 @@ fun LiquidGlassSurface(
         ),
         label = "glass content bounce"
     )
-    val clickModifier = if (onClick != null) {
-        Modifier.clickable(
+    val clickModifier = when {
+        onLongPress != null -> Modifier.combinedClickable(
+            interactionSource = interactionSource,
+            indication = null,
+            onClick = onClick ?: {},
+            onLongClick = onLongPress
+        )
+        onClick != null -> Modifier.clickable(
             interactionSource = interactionSource,
             indication = null,
             onClick = onClick
         )
-    } else {
-        Modifier
+        else -> Modifier
     }
     val boundsModifier = if (onBounds != null) {
         Modifier.onGloballyPositioned { onBounds(it.boundsInRoot()) }

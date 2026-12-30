@@ -82,6 +82,9 @@ interface FeedRepository {
     /** 视频背景音乐名称（来自官方 tag 接口的 bgm 标签）；无 BGM 或接口失败时为 null。 */
     suspend fun videoBgm(video: VideoItem): String? = null
 
+    /** 实时在线人数文案（如「9.4万+」「239」），来自官方 /x/player/online/total；失败为 null。 */
+    suspend fun onlineCount(video: VideoItem): String? = null
+
     /** 当前账号对视频的点赞 / 投币 / 收藏状态；未登录时全部为 false。 */
     suspend fun interactionState(video: VideoItem): InteractionState = InteractionState()
 
