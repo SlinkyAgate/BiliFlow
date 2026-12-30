@@ -13,8 +13,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 
 /**
  * 播放页统一手势层（横向分区，抖音式）：
- * - 单击：暂停 / 播放（只在双击窗口超时后触发，绝不会被双击点赞打断）
- * - 双击：左 1/4 快退 10s，中央点赞（不暂停），右 1/4 快进 10s
+ * - 单击：暂停 / 播放（只在双击窗口超时后触发，绝不会被双击打断）
+ * - 双击：左 1/4 快退 10s，中央 2/4 打开评论区（不暂停），右 1/4 快进 10s
  * - 双指捏合：放大 / 缩小画面
  * - 长按左 1/3 或右 1/3：临时把当前播放速度翻倍；长按下滑锁定该倍速（松手后不恢复），
  *   锁定进度随手指实时联动，滑满后未松手又上滑回阈值内即取消锁定
@@ -150,7 +150,7 @@ internal fun Modifier.playerGestures(
         }
 
         if (tapValid && upPos != null) {
-            // 第一击挂起等待双击窗口；窗口内第二击输出 Like/Seek 并吞掉单击暂停
+            // 第一击挂起等待双击窗口；窗口内第二击输出 OpenComments/Seek 并吞掉单击暂停
             machine.onFirstUp(SystemClock.uptimeMillis(), xRatio)
             onAction(waitForSecondTap(machine, slop, width))
         }

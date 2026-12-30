@@ -18,6 +18,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -78,11 +79,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -156,6 +159,7 @@ fun FeedScreen(
     val settings: SettingsStore = vm.settings
     val gestureMachine = remember { GestureStateMachine() }
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     fun onWifi(): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return false
@@ -182,7 +186,23 @@ fun FeedScreen(
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { feedItems.size })
     // 切来源 / 恢复现场时先把「目标页」当作当前页：列表替换与滚动到位之间不会对中间页误触发播放加载
     var pendingPage by remember { mutableStateOf<Int?>(null) }
-    val currentPage = (pendingPage ?: pagerState.settledPage).coerceIn(0, (feedItems.size - 1).coerceAtLeast(0))
+    // UX_SPEC §3「播放提前」：手指拖动跨过半页即把播放目标切到下一页（未抬手就起播），
+    // 不等 settledPage；惯性阶段只认最终落定页，避免 fling 经过中间页时误加载。
+    // 页面背景 / 占位等视觉仍以 settledPage 为稳定页，拖动过程画面保持连续不跳变。
+    val pagerDragged by pagerState.interactionSource.collectIsDraggedAsState()
+    var playbackPage by remember { mutableIntStateOf(0) }
+    LaunchedEffect(pagerState, pagerDragged) {
+        snapshotFlow {
+            Triple(pagerState.isScrollInProgress, pagerState.settledPage, pagerState.currentPage)
+        }.collect { (scrolling, settled, current) ->
+            if (!scrolling) {
+                playbackPage = settled
+            } else if (pagerDragged && current != playbackPage) {
+                playbackPage = current
+            }
+        }
+    }
+    val currentPage = (pendingPage ?: playbackPage).coerceIn(0, (feedItems.size - 1).coerceAtLeast(0))
     val currentVideo = feedItems.getOrNull(currentPage)
     var isLoading by remember { mutableStateOf(false) }
     var loadedPage by remember { mutableStateOf(1) }
@@ -250,6 +270,7 @@ fun FeedScreen(
             try {
                 pagerState.scrollToPage(index)
             } finally {
+                playbackPage = index
                 pendingPage = null
             }
             pendingScrollVideoId = null
@@ -366,6 +387,7 @@ fun FeedScreen(
         try {
             pagerState.scrollToPage(index)
         } finally {
+            playbackPage = index
             pendingPage = null
         }
     }
@@ -695,6 +717,12 @@ fun FeedScreen(
         showComments = false
         showQualityPicker = false
         captionExpanded = true
+    }
+    /** 双击画面中央 / 评论按钮唤出评论区：与详情面板、画质档位互斥，不暂停视频 */
+    fun openComments() {
+        captionExpanded = false
+        showQualityPicker = false
+        showComments = true
     }
     // 画质面板锚点：记录根容器与画质入口的实际位置，面板才能贴着入口正上方弹出
     var rootRect by remember { mutableStateOf(Rect.Zero) }
@@ -1082,14 +1110,14 @@ fun FeedScreen(
         }
     }
 
-    // ViewModel 事件副作用：双击中央只点赞、不暂停，点赞状态沿用同一套乐观更新与回滚逻辑
-    val latestDoubleTapLike = rememberUpdatedState { videoId: String ->
-        if (currentVideo?.id == videoId && videoId !in likedIds) toggleLike()
+    // ViewModel 事件副作用：双击中央打开评论区，不暂停、不误触单击；与详情面板互斥
+    val latestOpenComments = rememberUpdatedState { videoId: String ->
+        if (currentVideo?.id == videoId) openComments()
     }
     LaunchedEffect(Unit) {
         vm.effects.collect { effect ->
             when (effect) {
-                is FeedUiEffect.DoubleTapLike -> latestDoubleTapLike.value(effect.videoId)
+                is FeedUiEffect.OpenComments -> latestOpenComments.value(effect.videoId)
             }
         }
     }
@@ -1401,12 +1429,21 @@ fun FeedScreen(
             computeCommentLayout(w.value, h.value, videoAspect)
         }
 
-        // 播放页手势层：纯 Kotlin 状态机消歧，双击点赞绝不误触发单击暂停；
-        // 长按左右 1/3 倍速（下滑锁定），中间 1/3 长按呼出功能面板
+        // 播放页手势层：纯 Kotlin 状态机消歧，双击打开评论区 / 快进快退绝不误触发单击暂停；
+        // 长按左右 1/3 倍速（下滑锁定），中间 1/3 长按呼出功能面板；
+        // 按 Apple HIG 给手势结果配轻触感：双击 / 长按成功时各给一次轻微震动反馈
         val gestureModifier = Modifier.playerGestures(
             machine = gestureMachine,
-            onAction = { action -> vm.onGestureAction(action, currentVideo) },
+            onAction = { action ->
+                when (action) {
+                    GestureAction.OpenComments, GestureAction.SeekBack, GestureAction.SeekForward ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    else -> Unit
+                }
+                vm.onGestureAction(action, currentVideo)
+            },
             onLongPressStart = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 if (speedLocked) {
                     // 已锁定倍速：再次长按不再翻倍，直接解除锁定并恢复 1 倍速
                     restoreOnLongPress = true
@@ -1438,7 +1475,10 @@ fun FeedScreen(
             currentZoom = { zoom },
             lockThresholdPx = with(density) { (h * 0.055f).toPx() },
             // 中间 1/3 长按弹出抖音式功能面板（复制 BV / 链接 / 分享等），不触发倍速
-            onLongPressCenter = { showQuickActions = true }
+            onLongPressCenter = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                showQuickActions = true
+            }
         )
 
         // 底层刷流统一放进可变换容器：全屏页推入 / 抽屉打开时做 iOS 式缩放、视差与压暗；
@@ -1499,7 +1539,11 @@ fun FeedScreen(
         // 都只复用这一个 TextureView，只 setMediaSource 不重建视图，杜绝 Surface 重建黑屏。
         // 竖向拖动时跟随 settled 页位移并淡出，由相邻页的封面 / 冻结帧接管，落定后恢复。
         if (!pipMode) {
-            val dragOffset = pagerState.currentPageOffsetFraction
+            // 相对 settledPage 的有符号拖动进度：currentPage 在过半页时已切到下一页，
+            // 直接读 currentPageOffsetFraction 会在中点反号导致共享视频层方向翻转；
+            // 加上 (currentPage - settledPage) 后全区间连续（前拖 0→1、后拖 0→-1）
+            val dragOffset = pagerState.currentPageOffsetFraction +
+                (pagerState.currentPage - pagerState.settledPage)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1597,11 +1641,14 @@ fun FeedScreen(
             // 只有顶栏与系统级覆盖层留在屏幕层不动（抖音式切页观感）。
             val currentVideo = feedItems.getOrNull(page)
             val isCurrentPage = page == currentPage
+            // 视觉稳定页：跨过半页起播（currentPage 已切到下一页）时，旧页仍保持透明 / 封面逻辑不变，
+            // 避免拖动到一半时页面底图与占位突然跳变
+            val isSettledVisualPage = page == pagerState.settledPage
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     // 当前稳定页透明以透出下方唯一的共享 PlayerView；相邻页用黑底 + 封面接管拖动过程
-                    .background(if (isCurrentPage && !pipMode) Color.Transparent else Color.Black)
+                    .background(if (isSettledVisualPage && !pipMode) Color.Transparent else Color.Black)
                     .background(
                         Brush.verticalGradient(
                             0f to Color.Black.copy(alpha = 0.42f),
@@ -1611,7 +1658,7 @@ fun FeedScreen(
                         )
                     )
             ) {
-                if (page == pagerState.settledPage && !pipMode) {
+                if (isSettledVisualPage && !pipMode) {
                     // 弹幕区固定在「视频画面顶边之上」的黑边里，4 行完整高度始终不被压扁；
                     // 评论区 / 详情面板展开时随共享视频画面一起上挤并淡出
                     val laneHeight = (w * 0.062f).coerceIn(22.dp, 28.dp)
@@ -1679,7 +1726,7 @@ fun FeedScreen(
                 //     只有本次响应实际下发视频流的档位可点，切档后从当前进度续播。
                 //     面板贴着画质入口「正上方」弹出，压住文案不做避让；玻璃改为不透明实底，
                 //     并提到最上层（左下文案声明在其后，默认会盖住面板），避免文字互相重叠。
-                if (isCurrentPage && showQualityPicker && qualityAnchor != Rect.Zero && rootRect != Rect.Zero) {
+                if (isSettledVisualPage && showQualityPicker && qualityAnchor != Rect.Zero && rootRect != Rect.Zero) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1901,10 +1948,7 @@ fun FeedScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             LiquidGlassSurface(
                                 shape = CircleShape,
-                                onClick = {
-                                    showQualityPicker = false
-                                    showComments = true
-                                },
+                                onClick = { openComments() },
                                 onBounds = { if (isCurrentPage) updateGlassRect(3, it) },
                                 modifier = Modifier.size(controlSize)
                             ) {
@@ -2020,7 +2064,8 @@ fun FeedScreen(
                             Spacer(Modifier.height(h * 0.004f))
                             Text(
                                 text = infoLine,
-                                style = countStyle.copy(fontSize = 10.sp),
+                                // Apple 光学字号：辅助信息不低于 11sp，保证小屏可读性
+                                style = countStyle.copy(fontSize = 11.sp),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -2185,9 +2230,9 @@ fun FeedScreen(
 
                 // 10. 底部 B 站风格进度条（时间 / 缓冲 / 点击与拖动跳转）
                 VideoProgressBar(
-                    progress = if (isCurrentPage) progress else PlaybackProgress(),
+                    progress = if (isSettledVisualPage) progress else PlaybackProgress(),
                     onSeek = { controller.seekTo(it) },
-                    boosted = isCurrentPage && playbackSpeed != 1f,
+                    boosted = isSettledVisualPage && playbackSpeed != 1f,
                     // 与顶栏、右侧栏、文案共用同一横向基准：左顶点与文案左缘、
                     // 时间右缘与右侧按钮圆右缘分别对齐
                     horizontalPadding = sidePadding,

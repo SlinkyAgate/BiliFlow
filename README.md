@@ -8,7 +8,7 @@ Android 第三方哔哩哔哩客户端，像刷抖音一样刷B站。
 
 B 站默认的观看流程是「在首页挑一个视频 → 进入播放页 → 看完返回再挑」。BiliFlow 把这套「先选后看」的流程改造成「打开就播、上下滑动切换下一条」的沉浸式短视频流：沿用官方 Web 端接口返回的推荐 / 关注 / 热门顺序，不自建推荐算法、不排序、不加权；交互上参考抖音的整页滑动、双击 / 长按手势与贴合式评论面板，视觉上采用暖粉调深色底与液体玻璃控件。
 
-当前版本：**v0.18.0（M19，播放生命周期与手势状态归属重构、对齐官方抽屉过渡）**。本轮针对「单击 / 双击 / 侧滑抢事件与切页重载缓冲」重构状态归属而非重写 UI：新增 Activity 作用域共享 `FeedViewModel`，全屏唯一 `ExoPlayer` 与 `PlayState`（Idle / Loading / Playing / Paused / Error）显式状态机统一由 ViewModel 持有，`playUrl` 在 ViewModel 内按 `bvid_cid_qn` 缓存并预取下一页，切页 / 切 Tab 只对同一个 Player 换源、不重建；把唯一 `PlayerView` 从 `VerticalPager` 页面内提到 Pager 外常驻层，切页不再销毁重建 `TextureView`。手势消歧抽成不依赖 Compose 的纯 Kotlin `GestureStateMachine` 并补单元测试，双击中央点赞绝不误触发单击暂停。抽屉与历史 / 稍后再看 / 收藏夹的过渡对齐官方 B 站：卡片页层级高于抽屉，返回时抽屉先在下方展开、卡片页保持不透明向右滑出，底层视频流视差按抽屉姿态连续过渡并冻结离开瞬间真实帧，全程不重载、不黑屏、不露空屏。v0.17.0 的评论区式详情面板与 v0.16.0 的官方图标 / 长按三连继续保留。
+当前版本：**v0.19.0（M20，双击中央改回打开评论区、按 UX_SPEC 与 Apple 流体规范补全交互细节、GitHub Secrets 正式签名发版）**。本轮按项目 `docs/UX_SPEC.md` 与 Apple 流体界面规范逐项核对后做了聚焦修正：双击画面中央 2/4 恢复为打开评论区（不触发单击暂停、不暂停播放，与详情面板 / 画质面板互斥），双击窗口对齐规范 250ms；播放提前到「手指拖动跨过半页」即切换 `onPageChanged` 起播，不等 `settledPage`，惯性阶段只认最终落定页避免 fling 经过中间页误加载，页面底图与占位仍以稳定页为准不跳变；侧边栏抽屉改为 1:1 跟手 + 两侧橡胶边界 + 动量投射 / 释放速度判定关闭，拖到一半松手从当前位置连续滑出；双击 / 快进快退 / 长按补轻触感反馈，辅助信息字号提到 11sp；`playUrl` 不再吞掉协程取消。发布工作流改从仓库 Secrets 读取正式签名密钥（未配置时回退一次性 CI 密钥）。v0.18.0 的唯一 Player / ViewModel 归属、常驻 PlayerView 与官方抽屉过渡全部保留。
 
 > **非官方声明**：BiliFlow 是独立的非官方项目，与哔哩哔哩及其运营方无任何关联、授权或背书，不使用官方 Logo 与品牌视觉素材。内容版权归对应权利方所有，使用者需自行评估并承担第三方客户端的平台条款与账号风险。
 
@@ -19,9 +19,9 @@ B 站默认的观看流程是「在首页挑一个视频 → 进入播放页 →
 ### 1. 沉浸式刷流与手势
 
 - **三源整页水平切换**：顶栏「推荐 / 关注 / 热门」采用等宽标签 + 收窄的透亮玻璃胶囊（与其他圆形按钮同一套材质，不用发白高亮），单一 `pillLeft` 弹簧驱动位移（全部标签统一加粗，避免选中态重测量导致胶囊错位）。切换瞬间抓取当前 `TextureView` 的半分辨率视频帧作为旧页冻结底图（与旧页最后一帧连续，不走网络封面、不黑屏、不闪清晰大图；抓帧若为全黑位图会判定失败并回退到已预取的虚化封面），新页先就位屏外再与胶囊在同一帧以 `TabSpring` 整页滑入，旧帧做反向视差与渐暗退场并在动画稳定后再撤下；首帧占位以 `onRenderedFirstFrame` 真实渲染回调为准，新页地址解析 / 新 TextureView 未出画面期间始终有占位垫底；后台空闲预取另外两个来源首屏与封面（按 `Size.ORIGINAL` 预取，与占位同一内存缓存 key），首次点其它标签也能立即出画面，已访问来源有内存缓存。每个来源记住上次停留的页索引，视频记住播放地址 / 画质 / 精确进度，切回来源时回到原视频原位置续播（`m17` 验证：推荐 00:50 → 热门 00:31 → 推荐 00:53 同一视频；热门再回 00:34）。
-- **上下滑切页与秒播**：`VerticalPager` 承载每页视频与每页 UI（右侧互动栏、左下文案与胶囊、进度条、弹幕区、画质面板随页面一起滑走），顶栏与系统级覆盖层留在屏幕层。后面两条视频的播放地址提前解析，并由 2 路独立无声预加载播放器池把开头约 12s 真正写入共享磁盘媒体缓存（LRU 256MB，按 `bvid_cid_qn` 稳定 key 存储，不受官方 URL 时效签名变化影响），滑到任意一条时主播放器直接命中缓存快速起播；`VerticalPager` 预组合前后相邻页，封面按与占位一致的 `Size.ORIGINAL` 预取到内存，手指拖动过程中滑入的那一页直接显示冻结帧或已就绪封面，不再是一整页黑底；播放中实时记录每条视频的精确进度与离开时的画面帧，滑回上一条时先用该帧占位并从原进度续播，不重新请求、不重新缓冲（`m21_mid_*`、`m23_mid_*`、`m28_sw_*`、`m29_back_*` 验证）。
-- **播放归属与手势状态机**（`ui/feed/FeedViewModel.kt`、`GestureStateMachine.kt`、`PlayerGestures.kt`）：Activity 作用域共享 ViewModel 持有全屏唯一 `ExoPlayer` 与 `PlayState` 显式状态机，Composable 只读状态、只发事件；`playUrl` 以 `Map<bvid_cid_qn, PlayStreams>` 缓存在 ViewModel 内并预取下一页，回滑与切 Tab 直接命中缓存、只换 `mediaItem` / `MediaSource` 不重建 Player 或 `PlayerView`（另有 2 路无 Surface 的静音预加载播放器仅用于把开头写入共享磁盘缓存）。全屏唯一 `PlayerView` 常驻在 `VerticalPager` 之外的共享层，竖向拖动时随页跟手位移并淡出、由相邻页封面 / 冻结帧接管。手势阈值与状态迁移为纯 Kotlin 类（带单元测试）：单击暂停只在双击窗口超时后输出，双击左 / 右 1/4 快退 / 快进、双击中央点赞且绝不触发暂停；拖动 / 捏合 / 长按一律取消待判定点击；双指捏合缩放；长按左 / 右 1/3 临时倍速并下滑锁定，长按中间 1/3 弹出「更多」网格面板。
-- **侧边栏手势**：从左侧滑出，支持点击遮罩、系统返回与**向左拖动面板关闭回到视频页**（跟手位移 + 阈值判定 + 弹簧回弹），抽屉内设置 / 关于子页由 `AnimatedContent` 弹簧推入推出。
+- **上下滑切页与秒播**：`VerticalPager` 承载每页视频与每页 UI（右侧互动栏、左下文案与胶囊、进度条、弹幕区、画质面板随页面一起滑走），顶栏与系统级覆盖层留在屏幕层。后面两条视频的播放地址提前解析，并由 2 路独立无声预加载播放器池把开头约 12s 真正写入共享磁盘媒体缓存（LRU 256MB，按 `bvid_cid_qn` 稳定 key 存储，不受官方 URL 时效签名变化影响），滑到任意一条时主播放器直接命中缓存快速起播；`VerticalPager` 预组合前后相邻页，封面按与占位一致的 `Size.ORIGINAL` 预取到内存，手指拖动过程中滑入的那一页直接显示冻结帧或已就绪封面，不再是一整页黑底；**播放提前**：手指拖动跨过半页（`currentPage` 变化）即触发 `onPageChanged` 换源起播，不等 `settledPage`，惯性阶段只认最终落定页，页面底图与占位仍以稳定页为准，拖动过程画面连续不跳变；播放中实时记录每条视频的精确进度与离开时的画面帧，滑回上一条时先用该帧占位并从原进度续播，不重新请求、不重新缓冲（`m21_mid_*`、`m23_mid_*`、`m28_sw_*`、`m29_back_*` 验证）。
+- **播放归属与手势状态机**（`ui/feed/FeedViewModel.kt`、`GestureStateMachine.kt`、`PlayerGestures.kt`）：Activity 作用域共享 ViewModel 持有全屏唯一 `ExoPlayer` 与 `PlayState` 显式状态机，Composable 只读状态、只发事件；`playUrl` 以 `Map<bvid_cid_qn, PlayStreams>` 缓存在 ViewModel 内并预取下一页，回滑与切 Tab 直接命中缓存、只换 `mediaItem` / `MediaSource` 不重建 Player 或 `PlayerView`（另有 2 路无 Surface 的静音预加载播放器仅用于把开头写入共享磁盘缓存）。全屏唯一 `PlayerView` 常驻在 `VerticalPager` 之外的共享层，竖向拖动时随页跟手位移并淡出、由相邻页封面 / 冻结帧接管。手势阈值与状态迁移为纯 Kotlin 类（带单元测试，双击窗口 250ms）：单击暂停只在双击窗口超时后输出，双击左 / 右 1/4 快退 / 快进、**双击中央 2/4 打开评论区且绝不触发暂停**（与详情面板、画质面板互斥）；拖动 / 捏合 / 长按一律取消待判定点击；双指捏合缩放；长按左 / 右 1/3 临时倍速并下滑锁定，长按中间 1/3 弹出「更多」网格面板；双击 / 快进快退 / 长按配轻触感反馈。
+- **侧边栏手势**：从左侧滑出，支持点击遮罩、系统返回与**向左拖动面板关闭回到视频页**（1:1 跟手、向右越界与拖过面板宽度都走橡胶阻力、松手按动量投射与释放速度判定关闭或弹簧回弹，拖到一半松手关闭时从当前位置连续滑出，不跳回原位），抽屉内设置 / 关于子页由 `AnimatedContent` 弹簧推入推出。
 
 ### 2. 官方数据、账号与个人内容
 
@@ -57,7 +57,30 @@ B 站默认的观看流程是「在首页挑一个视频 → 进入播放页 →
 
 ### 方式一：下载在线构建产物（推荐）
 
-本项目使用 **GitHub Actions 在线编译发版**：推送 `v*` 标签或在 Actions 页面手动触发 `Build and Release APK` 工作流，CI 会使用 runner 预装 Android SDK（`sdkmanager` 安装 platform / build-tools 36）、JDK 17、生成一次性 CI 签名密钥、执行 `assembleRelease` 与单元测试，并把签名后的 `BiliFlow-v<version>.apk` 发布到 [GitHub Releases](https://github.com/roc9579/BiliFlow/releases)。Releases 当前已发布：[v0.13.0](https://github.com/roc9579/BiliFlow/releases/tag/v0.13.0)（`BiliFlow-v0.13.0.apk`，约 20 MB）；当前源码版本为 v0.18.0（推送 `v0.18.0` 标签即可自动发版）。下载 APK 到 Android 8.0+ 设备直接安装即可；CI 签名仅为了让产物可安装，不代表官方发布身份，若需自行验签请使用本机构建。
+本项目使用 **GitHub Actions 在线编译发版**：推送 `v*` 标签或在 Actions 页面手动触发 `Build and Release APK` 工作流，CI 会使用 runner 预装 Android SDK（`sdkmanager` 安装 platform / build-tools 36）、JDK 17、执行 `assembleRelease` 与单元测试，并把签名后的 `BiliFlow-v<version>.apk` 发布到 [GitHub Releases](https://github.com/roc9579/BiliFlow/releases)。Releases 当前已发布：[v0.13.0](https://github.com/roc9579/BiliFlow/releases/tag/v0.13.0)（`BiliFlow-v0.13.0.apk`，约 20 MB）；当前源码版本为 v0.19.0（推送 `v0.19.0` 标签即可自动发版）。下载 APK 到 Android 8.0+ 设备直接安装即可。
+
+#### 发布签名密钥（GitHub Secrets）
+
+签名密钥不入库。在仓库 **Settings → Secrets and variables → Actions → New repository secret** 添加以下 4 个机密后，工作流会优先使用你的正式密钥签名（后续版本可覆盖安装、签名保持一致）；**未配置 `BILIFLOW_KEYSTORE_BASE64` 时自动回退为一次性 CI 密钥**（仅保证产物可安装，不代表官方发布身份）：
+
+| Secret 名称 | 填写内容 |
+| --- | --- |
+| `BILIFLOW_KEYSTORE_BASE64` | 签名 keystore 文件（`.jks`）的 Base64 单行文本 |
+| `BILIFLOW_KEYSTORE_PASSWORD` | keystore 密码（`storepass`） |
+| `BILIFLOW_KEY_ALIAS` | 密钥别名（如 `biliflow`） |
+| `BILIFLOW_KEY_PASSWORD` | 密钥密码（`keypass`，一般与 keystore 密码相同） |
+
+本地生成 keystore 并导出 Base64（在仓库外目录执行，切勿把 `.jks` 提交进 Git）：
+
+```bash
+keytool -genkeypair -v -keystore biliflow-release.jks -alias biliflow \
+  -keyalg RSA -keysize 2048 -validity 10000
+# Windows PowerShell：导出单行 Base64 到剪贴板，粘贴为 BILIFLOW_KEYSTORE_BASE64
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("biliflow-release.jks")) | Set-Clipboard
+# macOS / Linux：base64 -w0 biliflow-release.jks（macOS 用 base64 -i biliflow-release.jks）
+```
+
+请自行妥善备份该 keystore 与密码；丢失后新版本将无法覆盖安装旧版本。
 
 ### 方式二：本地构建
 
@@ -151,7 +174,7 @@ app/src/main/java/io/github/roc9579/biliflow/
 
 ### 版本线
 
-`0.3.0-m3`（M4 功能扩展）→ `0.4.0`（M5 互动与视频详情）→ `0.5.0`（M6 内容广度与连续播放）→ `0.6.0`（M7 个性化与打磨）→ `0.7.0`（M8 页面转场与抖音式评论）→ `0.7.1`（M8.1 Apple 流体弹簧物理）→ `0.8.0`（M9 播放页交互与视觉打磨）→ `0.9.0`（M10 评论贴合、图标重绘与接口修正）→ `0.10.0`（M11 整页滑动、移除发现、彩虹猫、浅粉配色）→ `0.11.0`（M12 经典 Nyan Cat 精灵、收窄胶囊、加载时机）→ `0.12.0`（M13 交互一致性、实时同步与返回逻辑）→ `0.13.0`（M14 个人内容卡片列表、切换去大图卡顿、透亮胶囊与 GitHub Actions 在线发版）→ `0.14.0`（M15 抓帧冻结底图的丝滑切换、首屏预取、计数补全与列表去重）→ `0.15.0`（M16 共享媒体缓存预加载、播放会话记忆与个人内容返回入口页）→ `0.15.1`（M16.1 切页黑屏修复、两路预加载与封面预取、个人内容返回侧边栏）→ `0.16.0`（M17 可展开详细简介、发布时间与实时在看人数、B 站官方互动图标与长按点赞一键三连、功能面板精简）→ `0.17.0`（M18 评论区式视频详情底部面板、个人内容无感返回侧边栏与遮挡期真实帧冻结）→ `0.18.0`（M19 FeedViewModel 唯一播放归属与 playUrl 缓存、唯一常驻 PlayerView、纯 Kotlin 手势状态机与双击点赞、对齐官方 B 站抽屉 / 历史页过渡）。
+`0.3.0-m3`（M4 功能扩展）→ `0.4.0`（M5 互动与视频详情）→ `0.5.0`（M6 内容广度与连续播放）→ `0.6.0`（M7 个性化与打磨）→ `0.7.0`（M8 页面转场与抖音式评论）→ `0.7.1`（M8.1 Apple 流体弹簧物理）→ `0.8.0`（M9 播放页交互与视觉打磨）→ `0.9.0`（M10 评论贴合、图标重绘与接口修正）→ `0.10.0`（M11 整页滑动、移除发现、彩虹猫、浅粉配色）→ `0.11.0`（M12 经典 Nyan Cat 精灵、收窄胶囊、加载时机）→ `0.12.0`（M13 交互一致性、实时同步与返回逻辑）→ `0.13.0`（M14 个人内容卡片列表、切换去大图卡顿、透亮胶囊与 GitHub Actions 在线发版）→ `0.14.0`（M15 抓帧冻结底图的丝滑切换、首屏预取、计数补全与列表去重）→ `0.15.0`（M16 共享媒体缓存预加载、播放会话记忆与个人内容返回入口页）→ `0.15.1`（M16.1 切页黑屏修复、两路预加载与封面预取、个人内容返回侧边栏）→ `0.16.0`（M17 可展开详细简介、发布时间与实时在看人数、B 站官方互动图标与长按点赞一键三连、功能面板精简）→ `0.17.0`（M18 评论区式视频详情底部面板、个人内容无感返回侧边栏与遮挡期真实帧冻结）→ `0.18.0`（M19 FeedViewModel 唯一播放归属与 playUrl 缓存、唯一常驻 PlayerView、纯 Kotlin 手势状态机与双击点赞、对齐官方 B 站抽屉 / 历史页过渡）→ `0.19.0`（M20 双击中央改回打开评论区、跨过半页即起播、抽屉橡胶边界与动量投射、手势触感反馈、GitHub Secrets 正式签名发版）。
 
 ---
 

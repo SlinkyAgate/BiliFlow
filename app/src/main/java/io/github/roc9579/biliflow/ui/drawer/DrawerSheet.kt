@@ -5,7 +5,9 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,7 +59,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -97,34 +98,55 @@ fun DrawerSheet(
     // 抽屉开合进度：0 收起、1 完全展开；驱动左侧面板滑入与遮罩淡入
     val panelProgress = remember { Animatable(0f) }
     val showContent by remember { derivedStateOf { visible || panelProgress.value > 0.001f } }
-    // 向左滑动关闭抽屉：跟手位移 dragPx（负值），超过阈值或松手后收起回到视频页
+    // 向左滑动关闭抽屉（Apple 流体手势）：1:1 跟手、两侧越界走橡胶阻力、
+    // 松手按动量投射 + 释放速度决定关闭或弹簧回弹，可中途反向打断
     val dismiss by rememberUpdatedState(onDismiss)
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val drawerWidthPx = with(density) { 310.dp.toPx() }
     val dismissThresholdPx = drawerWidthPx * 0.20f
+    var dragRaw by remember { mutableFloatStateOf(0f) }
     var dragPx by remember { mutableFloatStateOf(0f) }
     val settleDrag = remember { Animatable(0f) }
 
-    fun settleBack() {
-        val start = dragPx
-        if (start >= -0.5f) { dragPx = 0f; return }
+    fun applyDrag(raw: Float) {
+        dragRaw = raw
+        dragPx = when {
+            // 向右拖过关闭位置：橡胶阻力，越拉越沉
+            raw > 0f -> IosMotion.rubberBand(raw, drawerWidthPx)
+            // 向左拖过面板宽度：同样按橡胶边界衰减，不硬截断
+            raw < -drawerWidthPx -> -drawerWidthPx - IosMotion.rubberBand(-raw - drawerWidthPx, drawerWidthPx)
+            else -> raw
+        }
+    }
+
+    fun settleBack(velocity: Float = 0f) {
+        if (dragRaw == 0f && dragPx == 0f) return
         scope.launch {
-            settleDrag.snapTo(start)
-            settleDrag.animateTo(0f, IosMotion.TabSpring) { dragPx = value }
+            settleDrag.snapTo(dragPx)
+            settleDrag.animateTo(0f, IosMotion.TabSpring, initialVelocity = velocity) { dragPx = value }
+            dragRaw = 0f
         }
     }
 
     LaunchedEffect(visible) {
         // 与底层视差共用同一条弹簧曲线；收起后弹簧会继续从当前位置响应，可中途反向打断
         if (visible) {
-            dragPx = 0f
+            applyDrag(0f)
             panelProgress.animateTo(1f, IosMotion.PageSpring)
         } else {
-            dragPx = 0f
+            // 保留当前拖拽位移一起滑出：拖到一半松手关闭时面板从当前位置继续向左收，
+            // 不会先跳回原位再滑走；动画结束后再归零
             panelProgress.animateTo(0f, IosMotion.PageSpring)
-            if (!visible) page = DrawerPage.Menu
+            if (!visible) {
+                applyDrag(0f)
+                page = DrawerPage.Menu
+            }
         }
+    }
+
+    val drawerDragState = rememberDraggableState { delta ->
+        applyDrag(dragRaw + delta)
     }
 
     // 抽屉内子页优先消费系统返回：先回到菜单，再次返回才关闭抽屉
@@ -156,26 +178,28 @@ fun DrawerSheet(
                     .fillMaxHeight()
                     .width(310.dp)
                     .graphicsLayer { translationX = -(1f - panelProgress.value) * size.width + dragPx }
-                    .pointerInput(visible) {
-                        detectHorizontalDragGestures(
-                            onHorizontalDrag = { change, amount ->
-                                // 只有明确向左拖动才消费，避免和列表上下滚动冲突
-                                if (amount < 0f || dragPx < -0.5f) {
-                                    change.consume()
-                                    dragPx = (dragPx + amount).coerceIn(-drawerWidthPx, 0f)
-                                }
-                            },
-                            onDragEnd = {
-                                if (dragPx < -dismissThresholdPx) {
-                                    dragPx = 0f
-                                    dismiss()
-                                } else {
-                                    settleBack()
-                                }
-                            },
-                            onDragCancel = { settleBack() }
-                        )
-                    }
+                    .draggable(
+                        state = drawerDragState,
+                        orientation = Orientation.Horizontal,
+                        enabled = visible,
+                        onDragStarted = {
+                            scope.launch { settleDrag.stop() }
+                            dragRaw = dragPx
+                        },
+                        onDragStopped = { velocity ->
+                            // velocity > 0 为向右；向左为负，换算成「关闭方向为正」交给动量投射
+                            val dismissByMomentum = IosMotion.shouldDismiss(
+                                currentOffset = -dragRaw,
+                                releaseVelocity = -velocity,
+                                threshold = dismissThresholdPx
+                            )
+                            if (dismissByMomentum) {
+                                dismiss()
+                            } else {
+                                settleBack(velocity)
+                            }
+                        }
+                    )
                     .background(
                         Brush.verticalGradient(
                             0f to Color(0xFF281E2B),
@@ -625,7 +649,7 @@ private fun SettingSwitchRow(
 private fun AboutPage(onBack: () -> Unit) {
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         SubPageHeader("关于 BiliFlow", onBack)
-        Text("版本 0.18.0 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
+        Text("版本 0.19.0 · 开源协议 GPL-3.0", color = BiliFlowTokens.TextPrimary, fontSize = 13.sp)
         Spacer(Modifier.height(12.dp))
         AboutBlock(
             "非官方声明",

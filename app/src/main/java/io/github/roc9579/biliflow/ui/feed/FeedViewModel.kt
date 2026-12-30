@@ -32,10 +32,10 @@ sealed interface PlayState {
     data class Error(val msg: String) : PlayState
 }
 
-/** ViewModel 向页面发出的、需要更新 Compose 本地互动状态的副作用。 */
+/** ViewModel 向页面发出的、需要更新 Compose 本地状态的副作用。 */
 sealed interface FeedUiEffect {
-    /** 双击画面中央点赞：页面更新点赞集合并播放爱心动效，绝不暂停播放。 */
-    data class DoubleTapLike(val videoId: String) : FeedUiEffect
+    /** 双击画面中央打开评论区（UX_SPEC §4）：不暂停播放，由页面展开评论区并收起其它面板。 */
+    data class OpenComments(val videoId: String) : FeedUiEffect
 }
 
 /** 一次播放切换的结果，供页面同步清晰度档位与会话记忆。 */
@@ -123,6 +123,9 @@ class FeedViewModel(application: Application) : AndroidViewModel(application), K
         val target = if (partCid > 0L) video.copy(cid = partCid) else video
         val resolved = try {
             repository.resolvePlayback(target, qn)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // 页面已切走 / 预取被取消：正常取消直接向上传播，不当作解析失败
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "playUrl resolve failed key=$key: ${e.message}")
             null
@@ -209,8 +212,8 @@ class FeedViewModel(application: Application) : AndroidViewModel(application), K
                 val duration = player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
                 controller.seekTo((player.currentPosition + 10_000L).coerceAtMost(duration))
             }
-            GestureAction.Like -> {
-                if (currentVideo != null) _effects.tryEmit(FeedUiEffect.DoubleTapLike(currentVideo.id))
+            GestureAction.OpenComments -> {
+                if (currentVideo != null) _effects.tryEmit(FeedUiEffect.OpenComments(currentVideo.id))
             }
             GestureAction.Ignore -> Unit
         }

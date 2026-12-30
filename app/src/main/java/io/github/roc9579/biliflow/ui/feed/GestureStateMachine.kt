@@ -3,14 +3,14 @@ package io.github.roc9579.biliflow.ui.feed
 /**
  * 不依赖 Compose 的纯 Kotlin 手势消歧状态机。
  *
- * 交互冲突的根因：单击暂停与双击点赞 / 快进都在「抬起手指」时产生，
+ * 交互冲突的根因：单击暂停与双击快进 / 打开评论区都在「抬起手指」时产生，
  * 如果单击立即生效，第二次按下就必然先暂停一次。这里把「第一次抬起」
  * 放进 [Phase.WaitingSecondTap] 挂起，只有在双击窗口超时后才输出 [GestureAction.TogglePlay]；
  * 窗口内出现第二击则直接输出双击动作并彻底丢弃单击，绝不会串出暂停。
  * 拖动 / 捏合 / 长按都会取消待判定的点击，避免与 VerticalPager 抢事件。
  */
 
-/** 按下点的横向分区（用于双击快退 / 点赞 / 快进）。 */
+/** 按下点的横向分区（用于双击快退 / 打开评论区 / 快进）。 */
 enum class TapZone {
     LEFT, CENTER, RIGHT;
 
@@ -28,8 +28,8 @@ sealed interface GestureAction {
     data object TogglePlay : GestureAction
     data object SeekBack : GestureAction
     data object SeekForward : GestureAction
-    /** 双击画面中央点赞（抖音式）：不得触发 [TogglePlay]。 */
-    data object Like : GestureAction
+    /** 双击画面中央打开评论区（UX_SPEC §4）：不得触发 [TogglePlay]。 */
+    data object OpenComments : GestureAction
     data object Ignore : GestureAction
 }
 
@@ -45,12 +45,12 @@ enum class Phase {
 }
 
 /**
- * @param doubleTapTimeoutMs 两次点击的最大间隔
+ * @param doubleTapTimeoutMs 两次点击的最大间隔（对齐 UX_SPEC §4：250ms）
  * @param touchSlopPx 判定为拖动的最小累计位移
  * @param secondTapSlopPx 第二击相对第一击允许的最大横向偏移
  */
 class GestureStateMachine(
-    private val doubleTapTimeoutMs: Long = 300L,
+    private val doubleTapTimeoutMs: Long = 250L,
     private val touchSlopPx: Float = 8f,
     private val secondTapSlopPx: Float = 48f
 ) {
@@ -117,11 +117,11 @@ class GestureStateMachine(
             return GestureAction.Ignore
         }
         val zone = TapZone.of(xRatio)
-        // 左右 1/4 快退 / 快进；中央双击点赞；分区以第二击为准
+        // 左右 1/4 快退 / 快进；中央 2/4 打开评论区（UX_SPEC §4）；分区以第二击为准
         val action = when {
             zone == TapZone.LEFT && firstTapZone == TapZone.LEFT -> GestureAction.SeekBack
             zone == TapZone.RIGHT && firstTapZone == TapZone.RIGHT -> GestureAction.SeekForward
-            else -> GestureAction.Like
+            else -> GestureAction.OpenComments
         }
         reset()
         return action

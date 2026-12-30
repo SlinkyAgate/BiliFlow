@@ -23,11 +23,13 @@
 
 1. **全屏只允许 1 个 `ExoPlayer` 实例和 1 个 `PlayerView`**，放在 `MediaSessionService` 中；Activity 通过 `MediaController` 绑定 UI。禁止在 Composable 内创建 Player、发网络请求、用局部 `remember` 存播放状态。
 2. 切页**只调用 `player.setMediaItem(...)`**，不重建 Player、不新建 PlayerView、不重复 `prepare` 整个实例。
-3. `playUrl` 在 ViewModel 内用 `Map<bvid, String>` 缓存，回滑同一视频不得再次请求。
+3. `playUrl` 在 ViewModel 内用 `Map<bvid_cid_qn, PlayStreams>` 缓存（key 含 bvid / cid / 清晰度），回滑同一视频不得再次请求；`prefetchPlayUrls()` 预取下一页地址。
 4. 所有交互状态外置到 `FeedViewModel`，用显式状态机 `Idle / Loading / Playing / Paused / Error`；Composable 只读状态、只发事件（`onTap` / `onDoubleTap` / `onLike` / `onPageChanged`）。
 5. 手势阈值与状态迁移写成**不依赖 Compose 的纯 Kotlin 类**，便于单测。
 6. `VerticalPager` 设置 `beyondBoundsPageCount = 1`，并预取下一页 `playUrl`。
 7. `onDestroy` 是 Player 与 MediaSession 的唯一释放点，避免解码器泄漏。
+
+> **落地说明（v0.19.0）**：实际实现中唯一 `ExoPlayer` 由 App 级单例 `PlayerController` 持有，并与前台 `PlaybackService`（`MediaSessionService`）共用同一实例，`FeedViewModel` 通过它换源而不重建 Player；这比「Activity 通过 `MediaController` 绑定」生命周期更长，可避免旋转 / 切后台产生第二个 Player。另有 2 路无 Surface 的静音预加载播放器只负责把后续视频开头写入共享磁盘缓存，不属于全屏可见 Player。
 
 ---
 
@@ -39,11 +41,13 @@
 | ---- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 预加载  | 播当前时提前下后续 3–5 条，单条约 800KB；缓冲 ≥15s 启动、<5s 停止，不抢当前带宽 | `DefaultPreloadManager` + `TargetPreloadStatusControl`：**下一条预载 5s、上一条 3s、隔两条只选轨、隔四条只 prepare**；动态流必须用 PreloadManager，不用只线性预载下一个的 `PreloadConfiguration` |
 | 预渲染  | 提前解码渲染下一视频，首帧当封面                                   | 安卓侧用模糊封面 + 首帧交叉淡入逼近，不预建第二个解码器                                                                                                                           |
-| 播放提前 | 手指抬起、下页将要露出时就起播，不等滑动停止                             | 监听 `currentPage` 变化即触发 `onPageChanged`，不等 `settledPage`                                                                                                 |
+| 播放提前 | 手指抬起、下页将要露出时就起播，不等滑动停止 | 手指拖动跨过半页（`currentPage` 变化）即触发 `onPageChanged`，不等 `settledPage`；惯性阶段只认最终落定页，页面底图 / 占位仍以稳定页为准 |
 | 异步调用 | 切页播放器操作不阻塞主线程                                      | `setMediaItem` / `prepare` 由 Player 线程处理，不在 Composable 主线程同步执行                                                                                          |
 | 封面图  | 非黑首帧当封面，杜绝黑白屏                                      | B 站封面 Coil 加载 + 模糊背景层，首帧出后淡入                                                                                                                            |
 
 **关键**：`DefaultPreloadManager` 必须与 ExoPlayer 使用**同一个 Builder** 构建，才能共享底层组件。
+
+> **落地说明（v0.19.0）**：本项目未接入 `DefaultPreloadManager`，而是用 2 路独立无声 ExoPlayer + `SimpleCache`（LRU 256MB，按 `bvid_cid_qn` 稳定 key）把后续两条开头约 12s 写入共享磁盘缓存，主播放器换源时直接命中缓存起播；竖向滑动相邻页展示已预取的清晰封面 / 冻结帧（来源切换才用虚化占位），避免闪清晰大图。
 
 横屏中长视频：模糊封面/当前帧铺底 + 中间完整 16:9 画面（沉浸模式开关），不硬裁切；竖屏短视频直接填满。弹幕用 Compose `Canvas` 自绘时间轴引擎，不引老旧重库。
 
@@ -54,11 +58,12 @@
 - `VerticalPager` 管上下滑；自定义 `pointerInput` 只在透明手势层判单击 / 双击 / 长按，**识别后必须调用 `PointerInputChange.consume()`**，防止与 Pager、右侧互动栏按钮抢事件。
 - 双击窗口 **250ms**：命中即发 `onLike` 并**取消待执行的单击**；超时才算单击 → 切换播放/暂停并短暂显示控件。
 - 右侧互动栏（头像+关注、点赞、投币、收藏、评论、分享）按钮自行消费事件，不冒泡到手势层。
-- 事件表：
+- 事件表（v0.19.0 起双击中央恢复为打开评论区，与详情面板 / 画质面板互斥、不暂停播放）：
   - 单击 → 播放/暂停 + 短暂显控件
-  - 双击 → 打开评论区（不触发单击）
-  - 上下滑 → Pager 切页并提前起播
+  - 双击中央 2/4 → 打开评论区（不触发单击、不暂停）；双击左 / 右 1/4 → 快退 / 快进 10s
+  - 上下滑 → Pager 切页并提前起播（跨过半页即换源）
   - 右侧点击 → 对应互动动作
+  - 双击 / 长按等手势结果配轻触感反馈（`HapticFeedback`）
 - 快速连滑不得串页播错视频。
 
 ---

@@ -1,7 +1,8 @@
 name: Build and Release APK
 
 # 推送 v* 标签或手动触发时，在线编译 Release APK 并发布到 GitHub Releases。
-# CI 使用一次性自签名密钥（仅用于让产物可安装，不代表官方发布身份），密钥不入库。
+# 签名密钥来自仓库 Secrets（BILIFLOW_KEYSTORE_BASE64 / BILIFLOW_KEYSTORE_PASSWORD /
+# BILIFLOW_KEY_ALIAS / BILIFLOW_KEY_PASSWORD），密钥不入库；未配置时回退为一次性 CI 密钥。
 on:
   push:
     tags:
@@ -46,17 +47,37 @@ jobs:
           yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
           "$SDKMGR" "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Generate ephemeral CI signing keystore
+      - name: Prepare release signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.BILIFLOW_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.BILIFLOW_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.BILIFLOW_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.BILIFLOW_KEY_PASSWORD }}
         run: |
           KS="$RUNNER_TEMP/biliflow-release.jks"
-          keytool -genkeypair -v -keystore "$KS" -alias biliflow \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass biliflow-ci -keypass biliflow-ci \
-            -dname "CN=BiliFlow CI, OU=Open Source, O=BiliFlow, L=Unknown, ST=Unknown, C=CN"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            # 优先使用仓库 Secrets 里的正式签名密钥：后续版本可覆盖安装，签名保持一致
+            echo "Using release keystore from repository secrets"
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KS"
+            if [ ! -s "$KS" ]; then
+              echo "::error::BILIFLOW_KEYSTORE_BASE64 解码失败，请确认存的是 keystore 文件的 Base64 单行文本"
+              exit 1
+            fi
+            echo "BILIFLOW_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "BILIFLOW_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "BILIFLOW_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            # 未配置机密时回退：生成一次性 CI 签名密钥（仅让产物可安装，不代表官方发布身份）
+            echo "::warning::未配置 BILIFLOW_KEYSTORE_BASE64，回退为一次性 CI 签名密钥"
+            keytool -genkeypair -v -keystore "$KS" -alias biliflow \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass biliflow-ci -keypass biliflow-ci \
+              -dname "CN=BiliFlow CI, OU=Open Source, O=BiliFlow, L=Unknown, ST=Unknown, C=CN"
+            echo "BILIFLOW_KEYSTORE_PASSWORD=biliflow-ci" >> "$GITHUB_ENV"
+            echo "BILIFLOW_KEY_ALIAS=biliflow" >> "$GITHUB_ENV"
+            echo "BILIFLOW_KEY_PASSWORD=biliflow-ci" >> "$GITHUB_ENV"
+          fi
           echo "BILIFLOW_KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
-          echo "BILIFLOW_KEYSTORE_PASSWORD=biliflow-ci" >> "$GITHUB_ENV"
-          echo "BILIFLOW_KEY_ALIAS=biliflow" >> "$GITHUB_ENV"
-          echo "BILIFLOW_KEY_PASSWORD=biliflow-ci" >> "$GITHUB_ENV"
 
       - name: Build release APK and run unit tests
         run: |
