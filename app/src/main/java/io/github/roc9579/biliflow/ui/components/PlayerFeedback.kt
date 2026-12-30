@@ -24,11 +24,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Size
 import io.github.roc9579.biliflow.data.model.VideoItem
 
 /** 三点脉冲加载动画：替代原本静态的「缓冲中」文字提示。 */
@@ -98,8 +101,17 @@ fun VideoPlaceholder(
     ) {
         val cover = video?.coverUrl.orEmpty()
         if (cover.isNotBlank()) {
+            // 与预取使用完全一致的请求（Size.ORIGINAL），内存缓存 key 才能命中：
+            // 预取过的封面在切页 / 切来源时同步就绪，不出现黑底等待
+            val context = LocalContext.current
+            val request = androidx.compose.runtime.remember(cover) {
+                ImageRequest.Builder(context)
+                    .data(cover)
+                    .size(Size.ORIGINAL)
+                    .build()
+            }
             AsyncImage(
-                model = cover,
+                model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

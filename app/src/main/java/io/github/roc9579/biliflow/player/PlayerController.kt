@@ -32,6 +32,14 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
+/** 预加载请求：把某条视频的开头数据写入共享磁盘缓存。 */
+data class PreloadRequest(
+    val streams: PlayStreams,
+    val cacheKey: String,
+    val title: String = "",
+    val author: String = ""
+)
+
 data class PlaybackProgress(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
@@ -71,20 +79,23 @@ class PlayerController(
     private val urlCacheKeys = ConcurrentHashMap<String, String>()
 
     /**
-     * 预加载专用播放器：不出声、不渲染，仅提前把下一条视频开头缓冲写入共享缓存。
+     * 预加载专用播放器池（2 路）：不出声、不渲染，只提前把后面两条视频的开头
+     * 缓冲写入共享缓存，滑到任意一条时主播放器都能直接命中缓存秒开。
      * LoadControl 收紧到 12s / 16s，避免提前拉取过多流量。
      */
-    private val preloadPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
-        .setLoadControl(
-            DefaultLoadControl.Builder()
-                .setBufferDurationsMs(12_000, 16_000, 1_000, 2_000)
-                .build()
-        )
-        .build().apply {
-            volume = 0f
-            repeatMode = Player.REPEAT_MODE_OFF
-        }
-    private var preloadKey: String? = null
+    private val preloadPlayers: List<ExoPlayer> = List(PRELOAD_SLOTS) {
+        ExoPlayer.Builder(appContext)
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(12_000, 16_000, 1_000, 2_000)
+                    .build()
+            )
+            .build().apply {
+                volume = 0f
+                repeatMode = Player.REPEAT_MODE_OFF
+            }
+    }
+    private val preloadKeys = arrayOfNulls<String>(PRELOAD_SLOTS)
 
     val player: ExoPlayer = ExoPlayer.Builder(appContext).build().apply {
         // 自动连播由 FeedScreen 在 Ended 时切到下一页；关闭时停在结束帧，不做单曲循环
@@ -130,6 +141,13 @@ class PlayerController(
             _videoSize.value = videoSize
         }
 
+        // 只有真正把首帧渲染到当前 Surface 之后才撤下占位：
+        // 预加载命中时播放器可能先进入 READY，但新建的 TextureView 还没出画面，
+        // 若此时就撤占位会露出一两帧黑屏；以渲染回调为准才能全程有画面。
+        override fun onRenderedFirstFrame() {
+            _firstFrameRendered.value = true
+        }
+
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
             _state.value = PlaybackState.Error(error.message ?: "播放失败")
         }
@@ -164,8 +182,9 @@ class PlayerController(
         author: String = "",
         cacheKey: String = ""
     ) {
-        // 主播放器即将接管该视频：先停掉预加载写入，避免同一缓存 key 的并发读写
-        cancelPreload()
+        // 主播放器即将接管该视频：只停掉同一缓存 key 的预加载，避免并发读写；
+        // 其余预加载（后面第二条）继续写缓存，不浪费已经拉取的流量
+        if (cacheKey.isNotEmpty()) stopPreload(cacheKey)
         beginLoad(speed, startPositionMs)
         val source = if (cacheKey.isNotEmpty()) {
             buildMediaSource(streams, title, author, cacheKey)
@@ -186,25 +205,57 @@ class PlayerController(
     }
 
     /**
-     * 预加载下一个视频：用独立的无声播放器把开头约 12s 写进共享磁盘缓存。
-     * 用户滑到该视频时，主播放器用同一个 cacheKey 直接从缓存读取开头数据，实现秒开。
+     * 预加载后面若干条视频：用无声播放器池把每条开头约 12s 写进共享磁盘缓存。
+     * 不在本次请求里的旧预加载会被停掉，避免占带宽。
      */
-    fun preload(streams: PlayStreams, cacheKey: String, title: String = "", author: String = "") {
-        if (cacheKey.isEmpty() || preloadKey == cacheKey) return
-        preloadKey = cacheKey
-        runCatching {
-            preloadPlayer.stop()
-            preloadPlayer.setMediaSource(buildMediaSource(streams, title, author, cacheKey))
-            preloadPlayer.prepare()
-            preloadPlayer.playWhenReady = false
+    fun preloadVideos(requests: List<PreloadRequest>) {
+        val wanted = requests.map { it.cacheKey }.toSet()
+        preloadPlayers.indices.forEach { index ->
+            val key = preloadKeys[index]
+            if (key != null && key !in wanted) {
+                runCatching { preloadPlayers[index].stop() }
+                preloadKeys[index] = null
+            }
+        }
+        requests.forEach { request ->
+            if (request.cacheKey.isEmpty()) return@forEach
+            if (preloadKeys.any { it == request.cacheKey }) return@forEach
+            val slot = preloadPlayers.indices.firstOrNull { preloadKeys[it] == null }
+                ?: preloadPlayers.indices.firstOrNull { preloadKeys[it] !in wanted }
+                ?: return@forEach
+            preloadKeys[slot] = request.cacheKey
+            runCatching {
+                preloadPlayers[slot].stop()
+                preloadPlayers[slot].setMediaSource(
+                    buildMediaSource(request.streams, request.title, request.author, request.cacheKey)
+                )
+                preloadPlayers[slot].prepare()
+                preloadPlayers[slot].playWhenReady = false
+            }
         }
     }
 
-    /** 取消预加载（切走 / 关闭预加载 / 主播放器接管时调用）；已写入缓存的字节保留。 */
+    /** 预加载单条视频（保留旧入口）。 */
+    fun preload(streams: PlayStreams, cacheKey: String, title: String = "", author: String = "") {
+        preloadVideos(listOf(PreloadRequest(streams, cacheKey, title, author)))
+    }
+
+    /** 主播放器接管某个缓存 key 时只停掉对应的预加载槽位，已写入缓存的字节保留。 */
+    fun stopPreload(cacheKey: String) {
+        preloadPlayers.indices.forEach { index ->
+            if (preloadKeys[index] == cacheKey) {
+                preloadKeys[index] = null
+                runCatching { preloadPlayers[index].stop() }
+            }
+        }
+    }
+
+    /** 取消全部预加载（切走 / 关闭预加载 / 非 Wi-Fi 时调用）；已写入缓存的字节保留。 */
     fun cancelPreload() {
-        if (preloadKey == null) return
-        preloadKey = null
-        runCatching { preloadPlayer.stop() }
+        preloadPlayers.indices.forEach { index ->
+            preloadKeys[index] = null
+            runCatching { preloadPlayers[index].stop() }
+        }
     }
 
     private fun httpFactory(): DefaultHttpDataSource.Factory {
@@ -294,7 +345,7 @@ class PlayerController(
         tickerJob?.cancel()
         player.removeListener(listener)
         player.release()
-        runCatching { preloadPlayer.release() }
+        preloadPlayers.forEach { runCatching { it.release() } }
     }
 
     private fun startTicker() {
@@ -323,16 +374,12 @@ class PlayerController(
             else -> PlaybackState.Idle
         }
         _state.value = next
-        // 进入可播放 / 可展示状态即视为已有画面；中途重新缓冲（Buffering）不清除，
-        // 避免弱网重缓冲时视频画面被封面占位盖住
-        if (next is PlaybackState.Ready || next is PlaybackState.Playing ||
-            next is PlaybackState.Paused || next is PlaybackState.Ended
-        ) {
-            _firstFrameRendered.value = true
-        }
     }
 
     private companion object {
+        /** 预加载播放器槽位数：提前缓冲后面两条，连续快滑也能命中缓存。 */
+        const val PRELOAD_SLOTS = 2
+
         /** 媒体缓存上限：保留最近若干条看过的视频片段（含预加载开头），同时不占用过多手机空间。 */
         const val MAX_CACHE_BYTES = 256L * 1024 * 1024
     }
