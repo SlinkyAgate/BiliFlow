@@ -57,7 +57,7 @@ B 站默认的观看流程是「在首页挑一个视频 → 进入播放页 →
 
 ### 方式一：下载在线构建产物（推荐）
 
-本项目使用 **GitHub Actions 在线编译发版**：推送 `v*` 标签或在 Actions 页面手动触发 `Build and Release APK` 工作流，CI 会使用 runner 预装 Android SDK（`sdkmanager` 安装 platform / build-tools 36）、JDK 17、执行 `assembleRelease` 与单元测试，并把签名后的 `BiliFlow-v<version>.apk` 发布到 [GitHub Releases](https://github.com/roc9579/BiliFlow/releases)。Releases 当前已发布：[v0.13.0](https://github.com/roc9579/BiliFlow/releases/tag/v0.13.0)（`BiliFlow-v0.13.0.apk`，约 20 MB）；当前源码版本为 v0.19.0（推送 `v0.19.0` 标签即可自动发版）。下载 APK 到 Android 8.0+ 设备直接安装即可。
+本项目使用 **GitHub Actions 在线编译发版**：推送 `v*` 标签或在 Actions 页面手动触发 `Build and Release APK` 工作流，CI 会使用 runner 预装 Android SDK（`sdkmanager` 安装 platform / build-tools 36）、JDK 17、读取仓库 Secrets 中的正式签名密钥、执行 `assembleRelease` 与单元测试，并把签名后的 `BiliFlow-v<version>.apk` 发布到 [GitHub Releases](https://github.com/roc9579/BiliFlow/releases)。Releases 当前已发布：[v0.19.0](https://github.com/roc9579/BiliFlow/releases/tag/v0.19.0)（`BiliFlow-v0.19.0.apk`，20,325,152 字节，由仓库 Secrets 正式密钥签名，versionCode 21）；此前版本：[v0.13.0](https://github.com/roc9579/BiliFlow/releases/tag/v0.13.0)。下载 APK 到 Android 8.0+ 设备直接安装即可。
 
 #### 发布签名密钥（GitHub Secrets）
 
@@ -170,7 +170,7 @@ app/src/main/java/io/github/roc9579/biliflow/
    - 检查 `logcat` 无 `FATAL EXCEPTION`，多页面与网络降级场景均可用。
 4. **版本与文档**：更新 `app/build.gradle.kts` 的 `versionCode` / `versionName` 与「关于」页版本文本，同步 README、`docs/需求方案.md` 与 `.workbuddy/memory/` 项目日志，如实记录验证范围与局限。
 5. **提交**：主分支 `main`，中文提交信息；本机 `.githooks/pre-commit` 会在提交前拦截疑似 Cookie / 密钥内容（通过 `git config core.hooksPath .githooks` 启用）。仓库只保存公开代码与文档，不保存账号凭据、Cookie、本地配置或签名密钥；提交身份使用 GitHub noreply 邮箱。
-6. **在线发版**：`.github/workflows/release.yml` 在推送 `v*` 标签或手动触发时执行：安装 Android SDK 36 → 生成一次性 CI 签名密钥（经环境变量注入 `app/build.gradle.kts` 的 `signingConfigs`，密钥不入库）→ `./gradlew assembleRelease testDebugUnitTest` → 将 `BiliFlow-v<version>.apk` 与自动生成的更新说明发布到 GitHub Releases（需仓库开启 Actions 写权限）。
+6. **在线发版**：`.github/workflows/release.yml` 在推送 `v*` 标签或手动触发时执行：安装 Android SDK 36 → 从仓库 Secrets 解码正式签名密钥（`BILIFLOW_KEYSTORE_BASE64` 等 4 项，未配置时回退一次性 CI 密钥；密钥经环境变量注入 `app/build.gradle.kts` 的 `signingConfigs`，不入库）→ `./gradlew assembleRelease testDebugUnitTest` → 将 `BiliFlow-v<version>.apk` 与自动生成的更新说明发布到 GitHub Releases（需仓库开启 Actions 写权限）。
 
 ### 版本线
 
