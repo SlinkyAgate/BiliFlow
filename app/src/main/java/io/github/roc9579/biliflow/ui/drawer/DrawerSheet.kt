@@ -12,16 +12,22 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,26 +35,32 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.WatchLater
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -73,10 +85,18 @@ import coil3.compose.AsyncImage
 import io.github.roc9579.biliflow.data.SettingsStore
 import io.github.roc9579.biliflow.data.model.CustomFeedSpec
 import io.github.roc9579.biliflow.data.remote.AccountProfile
+import io.github.roc9579.biliflow.player.formatCacheSize
+import io.github.roc9579.biliflow.ui.components.LocalSmoothMode
+import io.github.roc9579.biliflow.ui.feed.GestureBehavior
+import io.github.roc9579.biliflow.ui.feed.GestureSlot
+import io.github.roc9579.biliflow.ui.feed.TapZone
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 import io.github.roc9579.biliflow.ui.theme.IosMotion
+import io.github.roc9579.biliflow.ui.theme.IosSheetDragHandle
+import io.github.roc9579.biliflow.ui.theme.IosSheetScrim
+import io.github.roc9579.biliflow.ui.theme.IosSheetShape
 
-private enum class DrawerPage { Menu, Settings, About }
+private enum class DrawerPage { Menu, Settings, Gestures, About }
 
 /**
  * 左侧抽屉：账号卡 + 官方历史与个人内容入口 + 设置 + 关于。
@@ -89,12 +109,18 @@ fun DrawerSheet(
     profile: AccountProfile?,
     loggedIn: Boolean,
     settings: SettingsStore,
+    cleanMode: Boolean = false,
+    onToggleCleanMode: (Boolean) -> Unit = {},
+    onReadCacheSizeBytes: suspend () -> Long = { 0L },
+    onCacheLimitChanged: (Int) -> Unit = {},
+    onClearCache: suspend () -> Long = { 0L },
     onDismiss: () -> Unit,
     onOpenAccount: () -> Unit,
     onSelectCustomFeed: (CustomFeedSpec) -> Unit,
     onSettingsChanged: () -> Unit
 ) {
     var page by remember { mutableStateOf(DrawerPage.Menu) }
+    val smoothMode = LocalSmoothMode.current
     // 抽屉开合进度：0 收起、1 完全展开；驱动左侧面板滑入与遮罩淡入
     val panelProgress = remember { Animatable(0f) }
     val showContent by remember { derivedStateOf { visible || panelProgress.value > 0.001f } }
@@ -124,20 +150,25 @@ fun DrawerSheet(
         if (dragRaw == 0f && dragPx == 0f) return
         scope.launch {
             settleDrag.snapTo(dragPx)
-            settleDrag.animateTo(0f, IosMotion.TabSpring, initialVelocity = velocity) { dragPx = value }
+            if (smoothMode) {
+                settleDrag.animateTo(0f, IosMotion.BasicFloatTween) { dragPx = value }
+            } else {
+                settleDrag.animateTo(0f, IosMotion.TabSpring, initialVelocity = velocity) { dragPx = value }
+            }
             dragRaw = 0f
         }
     }
 
     LaunchedEffect(visible) {
+        val spec = if (smoothMode) IosMotion.BasicFloatTween else IosMotion.PageSpring
         // 与底层视差共用同一条弹簧曲线；收起后弹簧会继续从当前位置响应，可中途反向打断
         if (visible) {
             applyDrag(0f)
-            panelProgress.animateTo(1f, IosMotion.PageSpring)
+            panelProgress.animateTo(1f, spec)
         } else {
             // 保留当前拖拽位移一起滑出：拖到一半松手关闭时面板从当前位置继续向左收，
             // 不会先跳回原位再滑走；动画结束后再归零
-            panelProgress.animateTo(0f, IosMotion.PageSpring)
+            panelProgress.animateTo(0f, spec)
             if (!visible) {
                 applyDrag(0f)
                 page = DrawerPage.Menu
@@ -149,8 +180,10 @@ fun DrawerSheet(
         applyDrag(dragRaw + delta)
     }
 
-    // 抽屉内子页优先消费系统返回：先回到菜单，再次返回才关闭抽屉
-    BackHandler(enabled = visible && page != DrawerPage.Menu) { page = DrawerPage.Menu }
+    // 抽屉内子页优先消费系统返回：手势页回到设置，设置/关于回到菜单，再次返回才关闭抽屉
+    BackHandler(enabled = visible && page != DrawerPage.Menu) {
+        page = if (page == DrawerPage.Gestures) DrawerPage.Settings else DrawerPage.Menu
+    }
 
     if (showContent) {
         Box(
@@ -213,7 +246,10 @@ fun DrawerSheet(
                 AnimatedContent(
                     targetState = page,
                     transitionSpec = {
-                        IosMotion.subPageTransform(forward = targetState.ordinal > initialState.ordinal)
+                        IosMotion.subPageTransform(
+                            forward = targetState.ordinal > initialState.ordinal,
+                            smooth = smoothMode
+                        )
                     },
                     label = "drawerPage",
                     modifier = Modifier.fillMaxWidth().weight(1f)
@@ -235,7 +271,23 @@ fun DrawerSheet(
                         DrawerPage.Settings -> Box(modifier = Modifier.fillMaxSize()) {
                             SettingsPage(
                                 settings = settings,
+                                cleanMode = cleanMode,
+                                onToggleCleanMode = { enabled ->
+                                    onToggleCleanMode(enabled)
+                                    if (enabled) onDismiss()
+                                },
+                                onReadCacheSizeBytes = onReadCacheSizeBytes,
+                                onCacheLimitChanged = onCacheLimitChanged,
+                                onClearCache = onClearCache,
+                                onOpenGestures = { page = DrawerPage.Gestures },
                                 onBack = { page = DrawerPage.Menu },
+                                onChanged = onSettingsChanged
+                            )
+                        }
+                        DrawerPage.Gestures -> Box(modifier = Modifier.fillMaxSize()) {
+                            GesturesPage(
+                                settings = settings,
+                                onBack = { page = DrawerPage.Settings },
                                 onChanged = onSettingsChanged
                             )
                         }
@@ -339,10 +391,10 @@ private fun MenuPage(
     DrawerItem(
         icon = Icons.Filled.Star,
         title = "收藏夹",
-        subtitle = "官方默认收藏夹实时同步，卡片列表（需登录）"
+        subtitle = "官方全部收藏夹实时同步，卡片列表（需登录）"
     ) {
         onDismiss()
-        onSelectCustomFeed(CustomFeedSpec.Favorites)
+        onSelectCustomFeed(CustomFeedSpec.Favorites())
     }
 
     Spacer(Modifier.height(12.dp))
@@ -411,9 +463,16 @@ private fun SubPageHeader(title: String, onBack: () -> Unit) {
     Spacer(Modifier.height(12.dp))
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsPage(
     settings: SettingsStore,
+    cleanMode: Boolean,
+    onToggleCleanMode: (Boolean) -> Unit,
+    onReadCacheSizeBytes: suspend () -> Long,
+    onCacheLimitChanged: (Int) -> Unit,
+    onClearCache: suspend () -> Long,
+    onOpenGestures: () -> Unit,
     onBack: () -> Unit,
     onChanged: () -> Unit
 ) {
@@ -421,9 +480,40 @@ private fun SettingsPage(
     // 读取 revision 后每次写入偏好都会触发本页重组，Switch / Slider 即时刷新
     @Suppress("UNUSED_VARIABLE")
     val revision = settings.revision
+    val scope = rememberCoroutineScope()
+    var cacheBytes by remember { mutableLongStateOf(0L) }
+    var clearingCache by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        cacheBytes = runCatching { onReadCacheSizeBytes() }.getOrDefault(0L)
+    }
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         SubPageHeader("设置", onBack)
 
+        SettingSwitchRow(
+            title = "流畅模式",
+            subtitle = "默认开启，关闭液态玻璃折射与复杂视差，只保留最基本动画",
+            checked = settings.smoothMode
+        ) {
+            settings.smoothMode = it
+            onChanged()
+        }
+        Spacer(Modifier.height(10.dp))
+        SettingSwitchRow(
+            title = "清爽模式",
+            subtitle = "完全隐藏所有 UI（可在自定义手势中绑定开关，返回键也可退出）",
+            checked = cleanMode
+        ) {
+            onToggleCleanMode(it)
+        }
+        Spacer(Modifier.height(6.dp))
+        DrawerItem(
+            icon = Icons.Filled.TouchApp,
+            title = "自定义手势",
+            subtitle = "为左 / 中 / 右区域的单击、双击与长按绑定行为"
+        ) {
+            onOpenGestures()
+        }
+        Spacer(Modifier.height(6.dp))
         SettingSwitchRow(
             title = "自动连播",
             subtitle = "当前视频播完后自动切到下一条 / 下一 P",
@@ -452,24 +542,122 @@ private fun SettingsPage(
         }
         Spacer(Modifier.height(10.dp))
         SettingSwitchRow(
-            title = "预加载下一条",
-            subtitle = "提前解析下一条播放地址，切页更顺畅",
+            title = "提前预载视频",
+            subtitle = "后台提前缓存后续视频开头，快速下滑更流畅",
             checked = settings.preloadEnabled
         ) {
             settings.preloadEnabled = it
             onChanged()
         }
+        if (settings.preloadEnabled) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "预载视频数量：${settings.preloadCount} 条",
+                color = BiliFlowTokens.TextPrimary,
+                fontSize = 13.sp
+            )
+            Text(
+                "数量越多快滑越少卡顿，同时会多消耗部分缓存流量（1–8 条）",
+                color = BiliFlowTokens.TextMuted,
+                fontSize = 10.sp
+            )
+            Slider(
+                value = settings.preloadCount.toFloat(),
+                onValueChange = {
+                    val next = it.toInt().coerceIn(
+                        SettingsStore.MIN_PRELOAD_COUNT,
+                        SettingsStore.MAX_PRELOAD_COUNT
+                    )
+                    if (next != settings.preloadCount) {
+                        settings.preloadCount = next
+                        onChanged()
+                    }
+                },
+                valueRange = SettingsStore.MIN_PRELOAD_COUNT.toFloat()..SettingsStore.MAX_PRELOAD_COUNT.toFloat(),
+                steps = SettingsStore.MAX_PRELOAD_COUNT - SettingsStore.MIN_PRELOAD_COUNT - 1
+            )
+        }
+
+        HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("媒体缓存上限", color = BiliFlowTokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    "当前已用 ${formatCacheSize(cacheBytes)} · 依托系统页缓存加速，最大 10GB",
+                    color = BiliFlowTokens.TextMuted,
+                    fontSize = 10.sp
+                )
+            }
+            Text(
+                text = if (clearingCache) "清理中…" else "清理缓存",
+                color = BiliFlowTokens.BiliPink,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(BiliFlowTokens.BiliPink.copy(alpha = 0.16f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = !clearingCache
+                    ) {
+                        clearingCache = true
+                        scope.launch {
+                            cacheBytes = runCatching { onClearCache() }.getOrDefault(0L)
+                            clearingCache = false
+                        }
+                    }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                256 to "256 MB",
+                512 to "512 MB",
+                1024 to "1 GB",
+                2048 to "2 GB",
+                5120 to "5 GB",
+                SettingsStore.MAX_CACHE_MB to "10 GB"
+            ).forEach { (mb, label) ->
+                SettingChip(label, settings.mediaCacheMaxMb == mb) {
+                    settings.mediaCacheMaxMb = mb
+                    onCacheLimitChanged(mb)
+                    onChanged()
+                    scope.launch {
+                        kotlinx.coroutines.delay(150L)
+                        cacheBytes = runCatching { onReadCacheSizeBytes() }.getOrDefault(cacheBytes)
+                    }
+                }
+            }
+        }
 
         HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 12.dp))
         Text("默认清晰度", color = BiliFlowTokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
         Text(
-            "仅设定请求偏好，最终档位取决于平台本次实际下发的视频流",
+            "「最高画质」优先选用平台本次实际下发的最高可用清晰度",
             color = BiliFlowTokens.TextMuted,
             fontSize = 10.sp
         )
         Spacer(Modifier.height(8.dp))
-        val qualityChoices = listOf(0 to "自动", 16 to "360P", 32 to "480P", 64 to "720P", 80 to "1080P")
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        val qualityChoices = listOf(
+            0 to "自动",
+            SettingsStore.QUALITY_HIGHEST to "最高画质",
+            80 to "1080P",
+            64 to "720P",
+            32 to "480P",
+            16 to "360P"
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             qualityChoices.forEach { (qn, label) ->
                 val selected = settings.defaultQuality == qn
                 Text(
@@ -543,6 +731,15 @@ private fun SettingsPage(
         }
 
         Spacer(Modifier.height(14.dp))
+        SettingSwitchRow(
+            title = "记忆播放",
+            subtitle = "记住视频观看进度并在下次或回滑时继续播放（关闭后每次从头播放）",
+            checked = settings.rememberProgress
+        ) {
+            settings.rememberProgress = it
+            onChanged()
+        }
+        Spacer(Modifier.height(10.dp))
         SettingSwitchRow(
             title = "记住倍速",
             subtitle = "下次启动恢复上次使用的播放倍速",
@@ -642,6 +839,195 @@ private fun SettingSwitchRow(
             Text(subtitle, color = BiliFlowTokens.TextMuted, fontSize = 10.sp)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GesturesPage(
+    settings: SettingsStore,
+    onBack: () -> Unit,
+    onChanged: () -> Unit
+) {
+    @Suppress("UNUSED_VARIABLE")
+    val revision = settings.revision
+    var editingSlot by remember { mutableStateOf<GestureSlot?>(null) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = BiliFlowTokens.TextPrimary)
+            }
+            Text(
+                text = "自定义手势",
+                color = BiliFlowTokens.TextPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = "恢复默认",
+                color = BiliFlowTokens.BiliPink,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        settings.resetGestures()
+                        onChanged()
+                    }
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            )
+        }
+        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+        Spacer(Modifier.height(10.dp))
+        Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Text(
+                text = "可按屏幕左 / 中 / 右区域分别自定义单击、双击与长按行为；将任意手势绑定为「开关清爽模式」即可随时一键隐藏或恢复全部 UI。",
+                color = BiliFlowTokens.TextMuted,
+                fontSize = 11.sp,
+                lineHeight = 16.sp
+            )
+            Spacer(Modifier.height(12.dp))
+            TapZone.entries.forEach { zone ->
+                val slots = GestureSlot.entries.filter { it.zone == zone }
+                Text(
+                    text = "${zone.label}区域",
+                    color = BiliFlowTokens.BiliPink,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White.copy(alpha = 0.05f))
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    slots.forEachIndexed { idx, slot ->
+                        val current = settings.gestureBehavior(slot)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { editingSlot = slot }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = slot.kindLabel,
+                                color = BiliFlowTokens.TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = current.label,
+                                color = if (current == GestureBehavior.NONE) BiliFlowTokens.TextMuted else BiliFlowTokens.BiliPink,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Filled.ChevronRight,
+                                contentDescription = null,
+                                tint = BiliFlowTokens.TextMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        if (idx < slots.lastIndex) {
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+    }
+
+    editingSlot?.let { slot ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val options = remember(slot) { GestureBehavior.optionsFor(slot) }
+        val selected = settings.gestureBehavior(slot)
+        ModalBottomSheet(
+            onDismissRequest = { editingSlot = null },
+            sheetState = sheetState,
+            shape = IosSheetShape,
+            containerColor = BiliFlowTokens.Surface,
+            scrimColor = IosSheetScrim,
+            dragHandle = { IosSheetDragHandle() }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 16.dp)
+            ) {
+                Text(
+                    text = "设置「${slot.label}」行为",
+                    color = BiliFlowTokens.TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(10.dp))
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(options, key = { it.name }) { behavior ->
+                        val isSelected = behavior == selected
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (isSelected) BiliFlowTokens.BiliPink.copy(alpha = 0.18f)
+                                    else Color.White.copy(alpha = 0.04f)
+                                )
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    settings.setGestureBehavior(slot, behavior)
+                                    onChanged()
+                                    editingSlot = null
+                                }
+                                .padding(horizontal = 12.dp, vertical = 11.dp)
+                        ) {
+                            Text(
+                                text = behavior.label,
+                                color = if (isSelected) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = "已选中",
+                                    tint = BiliFlowTokens.BiliPink,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

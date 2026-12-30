@@ -13,6 +13,9 @@ import io.github.roc9579.biliflow.data.model.PlayStreams
 import io.github.roc9579.biliflow.data.model.VideoItem
 import io.github.roc9579.biliflow.player.PlaybackState
 import io.github.roc9579.biliflow.player.PlayerController
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -20,6 +23,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 
@@ -101,6 +106,16 @@ class FeedViewModel(application: Application) : AndroidViewModel(application), K
     fun cachedPlayUrl(video: VideoItem, partCid: Long, qn: Int): PlayStreams? =
         synchronized(urlCache) { urlCache[cacheKey(video, partCid, qn)] }
 
+    /** 驱逐指定条目的 playUrl 缓存（播放地址过期或重试失败时调用）。 */
+    fun evictPlayUrl(video: VideoItem, partCid: Long, qn: Int) {
+        synchronized(urlCache) { urlCache.remove(cacheKey(video, partCid, qn)) }
+    }
+
+    /** 清空内存 playUrl 缓存（切换默认清晰度偏好时调用）。 */
+    fun clearPlayUrlCache() {
+        synchronized(urlCache) { urlCache.clear() }
+    }
+
     private fun putPlayUrl(key: String, streams: PlayStreams) {
         synchronized(urlCache) {
             urlCache.remove(key)
@@ -135,23 +150,42 @@ class FeedViewModel(application: Application) : AndroidViewModel(application), K
         return resolved
     }
 
-    /** 步骤6：预取下一页 playUrl 进 ViewModel 缓存，滑到时直接命中。 */
-    suspend fun prefetchPlayUrls(videos: List<VideoItem>, qn: Int): Map<String, PlayStreams> {
+    /**
+     * 步骤6：并发预取后续若干条视频的 playUrl 进 ViewModel 缓存（最多 3 路并发），
+     * 每解析好一条立刻回调 [onResolved] 投递进磁盘缓存预载队列，不必等全部解析完才开始缓冲。
+     */
+    suspend fun prefetchPlayUrls(
+        videos: List<VideoItem>,
+        qn: Int,
+        onResolved: ((VideoItem, PlayStreams) -> Unit)? = null
+    ): Map<String, PlayStreams> = coroutineScope {
         val result = LinkedHashMap<String, PlayStreams>()
-        videos.forEach { video ->
-            if (video.localResId != null || video.bvid.isEmpty()) return@forEach
-            playUrl(video, 0L, qn)?.let { result[video.id] = it }
+        val targets = videos.filter { it.localResId == null && it.bvid.isNotEmpty() }
+        if (targets.isEmpty()) return@coroutineScope result
+        val gate = Semaphore(3)
+        val resolvedList = targets.map { video ->
+            async {
+                gate.withPermit {
+                    val streams = playUrl(video, 0L, qn)
+                    if (streams != null) onResolved?.invoke(video, streams)
+                    video.id to streams
+                }
+            }
+        }.awaitAll()
+        resolvedList.forEach { (id, streams) ->
+            if (streams != null) result[id] = streams
         }
-        return result
+        result
     }
 
     /**
-     * 步骤2 + 步骤4：页面切换的唯一入口。
-     * 只调用 `setMediaSource` / `setMediaItem`（通过 [PlayerController.loadStreams]），
-     * 不重建 Player、不新建 PlayerView；失败转 Error，重试也只换 mediaItem。
+     * 页面切换的唯一入口（支持双槽乒乓 0ms 秒切）：
+     * 若热备槽已提前预渲染好当前视频且从头起播，直接 0ms 翻转槽位出声播放；
+     * 否则只调用 `setMediaSource` 在活跃槽加载（命中磁盘缓存 + 250ms 极速起播）。
      */
     suspend fun onPageChanged(
         video: VideoItem,
+        pageIndex: Int = -1,
         partCid: Long = 0L,
         speed: Float = 1f,
         qn: Int = 0,
@@ -159,7 +193,8 @@ class FeedViewModel(application: Application) : AndroidViewModel(application), K
         remembered: PlayStreams? = null,
         title: String = video.title,
         author: String = "@${video.author}",
-        cacheKeyPrefix: String = ""
+        cacheKeyPrefix: String = "",
+        forceReload: Boolean = false
     ): PlayLoadResult? {
         val key = cacheKey(video, partCid, qn)
         val streams = remembered ?: playUrl(video, partCid, qn)
@@ -169,21 +204,45 @@ class FeedViewModel(application: Application) : AndroidViewModel(application), K
         }
         if (remembered == null) putPlayUrl(key, streams)
         val fromCache = cachedPlayUrl(video, partCid, qn) != null
-        // 恢复操作：若 Surface 被系统回收导致黑屏，只重新设置当前页 mediaItem，Player 实例不变
-        controller.loadStreams(
+        val videoKey = "${video.id}_$partCid"
+        val resolvedCacheKey = if (cacheKeyPrefix.isNotEmpty()) {
+            "${cacheKeyPrefix}_${streams.currentQn}"
+        } else {
+            "${video.bvid}_${if (partCid > 0L) partCid else video.cid}_${streams.currentQn}"
+        }
+        val instant = controller.activateOrLoad(
+            pageIndex = pageIndex,
+            videoKey = videoKey,
             streams = streams,
             speed = speed,
             startPositionMs = startPositionMs,
             title = title,
             author = author,
-            cacheKey = if (cacheKeyPrefix.isNotEmpty()) {
-                "${cacheKeyPrefix}_${streams.currentQn}"
-            } else {
-                "${video.bvid}_${if (partCid > 0L) partCid else video.cid}_${streams.currentQn}"
-            }
+            cacheKey = resolvedCacheKey,
+            forceReload = forceReload
         )
-        Log.d(TAG, "onPageChanged fromUrlCache=$fromCache player=${System.identityHashCode(player)}")
+        Log.d(TAG, "onPageChanged instantSwap=$instant fromUrlCache=$fromCache")
         return PlayLoadResult(streams, fromCache, key)
+    }
+
+    /** 在热备槽提前预渲染下一条视频（静音 prepare 到目标首帧停驻），供滑动时双视频无缝衔接与 0ms 秒播。 */
+    fun warmUpStandby(
+        video: VideoItem,
+        pageIndex: Int,
+        streams: PlayStreams,
+        startPositionMs: Long = 0L
+    ) {
+        if (video.localResId != null || video.bvid.isEmpty()) return
+        val cacheKey = "${video.bvid}_${video.cid}_${streams.currentQn}"
+        controller.warmUpStandby(
+            pageIndex = pageIndex,
+            videoKey = "${video.id}_0",
+            streams = streams,
+            title = video.title,
+            author = "@${video.author}",
+            cacheKey = cacheKey,
+            startPositionMs = startPositionMs
+        )
     }
 
     /** 步骤4 + 恢复操作：失败重试只替换当前 mediaItem，绝不重建 Player。 */

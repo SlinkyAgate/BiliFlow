@@ -1,5 +1,6 @@
 package io.github.roc9579.biliflow.ui.components
 
+import android.content.Context
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -7,13 +8,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,12 +22,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -48,6 +49,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -63,32 +66,82 @@ import io.github.roc9579.biliflow.R
 import io.github.roc9579.biliflow.player.PlaybackProgress
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
+
+/** 全局共享缓存的 Nyan Cat 6 帧精灵：仅在真正倍速播放时懒解码一次，避免每次滑页主线程重复解码 6 张图。 */
+@Volatile
+private var cachedNyanFrames: List<ImageBitmap>? = null
+
+private fun loadNyanFrames(context: Context): List<ImageBitmap> {
+    cachedNyanFrames?.let { return it }
+    val appCtx = context.applicationContext
+    val resIds = intArrayOf(
+        R.drawable.nyan_frame_1,
+        R.drawable.nyan_frame_2,
+        R.drawable.nyan_frame_3,
+        R.drawable.nyan_frame_4,
+        R.drawable.nyan_frame_5,
+        R.drawable.nyan_frame_6
+    )
+    return resIds.map { id ->
+        ContextCompat.getDrawable(appCtx, id)!!.toBitmap().asImageBitmap()
+    }.also { cachedNyanFrames = it }
+}
+
+/**
+ * 隔离进度订阅的进度条包装：仅在内部 collect [progressFlow]，
+ * 避免每 200ms 进度刷新触发外层整个 FeedScreen 重组；
+ * 仅在当前激活页且 Pager 未滚动时才注册系统手势排除区，杜绝竖向滑动期间每帧触发 WindowManager Binder IPC 导致掉帧。
+ */
+@Composable
+fun LiveVideoProgressBar(
+    progressFlow: StateFlow<PlaybackProgress>,
+    active: Boolean,
+    onSeek: (Long) -> Unit,
+    boosted: Boolean = false,
+    horizontalPadding: Dp = 0.dp,
+    pagerState: PagerState? = null,
+    modifier: Modifier = Modifier
+) {
+    val progress = if (active) {
+        progressFlow.collectAsState().value
+    } else {
+        PlaybackProgress()
+    }
+    val exclusionEnabled = active && (pagerState == null || !pagerState.isScrollInProgress)
+    VideoProgressBar(
+        progress = progress,
+        onSeek = onSeek,
+        boosted = boosted,
+        horizontalPadding = horizontalPadding,
+        enableSystemGestureExclusion = exclusionEnabled,
+        modifier = modifier
+    )
+}
 
 /**
  * B 站播放器风格底部进度条：
  * - 右侧「当前时间 / 总时长」，拖动时切换为预览时间
  * - 三层轨道：半透明剩余、已缓冲浅白、已播放层（正常速度浅粉 / 倍速经典彩虹猫流动效果）
  * - 点击任意位置跳转、横向拖动只预览松手跳转；拖动时轨道加粗 + 白色滑块 + 上方时间气泡
- * - 文字、轨道高度、滑块、气泡尺寸均按屏幕宽度比例自适应，轨道用 weight 占满剩余宽度
- * - boosted 为真时（非 1 倍速播放）已播放层改为经典 Nyan Cat 六色阶梯像素彩虹尾迹向左流动 +
- *   像素「+」星星，进度头部用经典 Nyan Cat 6 帧精灵（34×21，黑描边灰猫 + 粉色 Pop-Tart）逐帧播放；
- *   拖动时显示白色滑块并暂回浅粉轨道
- * - horizontalPadding 由外层传入统一横向基准，让轨道左顶点与时间文字右缘对齐其它 UI
+ * - 去掉嵌套 BoxWithConstraints（SubcomposeLayout），并仅在倍速播放时才启动彩虹动画与加载精灵帧，
+ *   避免滑动翻页时新建页面产生子组合和主线程 Bitmap 解码卡顿。
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VideoProgressBar(
     progress: PlaybackProgress,
     onSeek: (Long) -> Unit,
     boosted: Boolean = false,
     horizontalPadding: Dp = 0.dp,
+    enableSystemGestureExclusion: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
+    var trackWidthPx by remember { mutableIntStateOf(0) }
 
     val duration = progress.durationMs.coerceAtLeast(0L)
     val fraction = if (dragging) {
@@ -105,221 +158,206 @@ fun VideoProgressBar(
     }
     val positionText = if (dragging) (dragFraction * duration).toLong() else progress.positionMs
 
-    val context = LocalContext.current
-    // 经典 Nyan Cat 6 帧像素精灵：源自 nyan.cat 经典动画帧（参考
-    // NoahClemmensen/spicetify-nyan-bar-synced 的 nyan_1..6.png，34×21 调色板 PNG），
-    // 原画版权归 Nyan Cat 作者所有，仅作本非官方客户端的彩蛋展示
-    val catFrames = remember(context) {
-        val resIds = intArrayOf(
-            R.drawable.nyan_frame_1,
-            R.drawable.nyan_frame_2,
-            R.drawable.nyan_frame_3,
-            R.drawable.nyan_frame_4,
-            R.drawable.nyan_frame_5,
-            R.drawable.nyan_frame_6
-        )
-        resIds.map { id ->
-            ContextCompat.getDrawable(context, id)!!.toBitmap().asImageBitmap()
-        }
-    }
+    val density = LocalDensity.current
+    val w = LocalConfiguration.current.screenWidthDp.dp
+    val sidePadding = horizontalPadding
+    val timeFontSize = (w.value * 0.030f).coerceIn(10f, 14f).sp
+    val bubbleFontSize = (w.value * 0.046f).coerceIn(15f, 22f).sp
+    val timeAreaWidth = (w * 0.24f).coerceIn(84.dp, 120.dp)
+    val barHeight = (w * 0.008f).coerceIn(3.dp, 6.dp)
+    val activeBarHeight = barHeight * 1.7f
+    val trackTouchHeight = (w * 0.075f).coerceIn(28.dp, 40.dp)
+    val thumbSize = (w * 0.032f).coerceIn(10.dp, 16.dp)
+    val bubbleOffset = trackTouchHeight * 0.6f
+    val shownBarHeight = if (dragging) activeBarHeight else barHeight
+    val nyanTailHeight = (barHeight * 1.25f).coerceIn(5.dp, 8.dp)
+    val nyanCatHeight = (barHeight * 2.7f).coerceIn(13.dp, 18.dp)
+    val nyanLaneHeight = nyanCatHeight + 4.dp
 
-    BoxWithConstraints(
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            // 底部进度条声明系统手势排除区，避免横滑拖动被手势导航抢断
-            .systemGestureExclusion()
+            // 仅在静止激活页声明系统手势排除区，避免滑动时每帧触发 WindowManager IPC
+            .then(if (enableSystemGestureExclusion) Modifier.systemGestureExclusion() else Modifier)
+            .padding(horizontal = sidePadding),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        val w = maxWidth
-        // 与外层顶栏 / 右侧栏 / 文案共用同一横向基准，保证左右端点对齐
-        val sidePadding = horizontalPadding
-        val timeFontSize = (w.value * 0.030f).coerceIn(10f, 14f).sp
-        val bubbleFontSize = (w.value * 0.046f).coerceIn(15f, 22f).sp
-        // 时间区按文字实际宽度收紧，去掉轨道末端与时间之间的大片空白；
-        // 文字仍靠右与右侧圆形按钮右缘对齐，轨道因此向时间方向补齐
-        val timeAreaWidth = (w * 0.24f).coerceIn(84.dp, 120.dp)
-        // 常态保持细轨道，仅拖动时加粗作为反馈
-        val barHeight = (w * 0.008f).coerceIn(3.dp, 6.dp)
-        val activeBarHeight = barHeight * 1.7f
-        val trackTouchHeight = (w * 0.075f).coerceIn(28.dp, 40.dp)
-        val thumbSize = (w * 0.032f).coerceIn(10.dp, 16.dp)
-        val bubbleOffset = trackTouchHeight * 0.6f
-        val shownBarHeight = if (dragging) activeBarHeight else barHeight
-        // 倍速彩虹猫彩蛋与细进度条保持同一视觉量级：彩虹尾迹略高于轨道，猫精灵小巧贴合
-        val nyanTailHeight = (barHeight * 1.25f).coerceIn(5.dp, 8.dp)
-        val nyanCatHeight = (barHeight * 2.7f).coerceIn(13.dp, 18.dp)
-        val nyanLaneHeight = nyanCatHeight + 4.dp
-
-        Row(
+        // 轨道：普通 Box + onSizeChanged，彻底避免 SubcomposeLayout 测量开销
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = sidePadding),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // 轨道：手势与绘制都在这一层，宽度由 weight 自适应
-            BoxWithConstraints(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(trackTouchHeight)
-                    .pointerInput(duration) {
-                        val widthPx = size.width.toFloat().coerceAtLeast(1f)
-                        fun fractionAt(x: Float) = (x / widthPx).coerceIn(0f, 1f)
-                        awaitEachGesture {
-                            val down = awaitFirstDown()
-                            down.consume()
-                            dragging = true
-                            dragFraction = fractionAt(down.position.x)
-                            var finished = false
-                            while (!finished) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id }
-                                if (change == null) {
-                                    finished = true
-                                    continue
-                                }
-                                // 拖动过程只更新预览时间与滑块，不真正 seek，避免反复缓冲
-                                dragFraction = fractionAt(change.position.x)
-                                change.consume()
-                                if (change.changedToUp() || !change.pressed) {
-                                    // 抬手时统一跳转：点击即定位，拖动即落到松手位置
-                                    if (duration > 0L) onSeek((dragFraction * duration).toLong())
-                                    finished = true
-                                }
+                .weight(1f)
+                .height(trackTouchHeight)
+                .onSizeChanged { if (trackWidthPx != it.width) trackWidthPx = it.width }
+                .pointerInput(duration) {
+                    val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                    fun fractionAt(x: Float) = (x / widthPx).coerceIn(0f, 1f)
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        down.consume()
+                        dragging = true
+                        dragFraction = fractionAt(down.position.x)
+                        var finished = false
+                        while (!finished) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null) {
+                                finished = true
+                                continue
                             }
-                            dragging = false
+                            dragFraction = fractionAt(change.position.x)
+                            change.consume()
+                            if (change.changedToUp() || !change.pressed) {
+                                if (duration > 0L) onSeek((dragFraction * duration).toLong())
+                                finished = true
+                            }
                         }
-                    },
-                contentAlignment = Alignment.CenterStart
+                        dragging = false
+                    }
+                },
+            contentAlignment = Alignment.CenterStart
+        ) {
+            // 底色 + 缓冲层；倍速且非拖动时由经典阶梯彩虹尾迹覆盖已播放段
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(shownBarHeight)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.24f))
             ) {
-                val trackWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
-                // 只在绘制阶段读取 state.value，避免每帧重组：
-                // nyanFlow 驱动经典阶梯彩虹尾迹与像素星星向左流动
-                val nyanFlow = rememberInfiniteTransition(label = "nyanFlow").animateFloat(
-                    initialValue = 0f,
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(620, easing = LinearEasing),
-                        repeatMode = RepeatMode.Restart
-                    ),
-                    label = "nyanFlowShift"
-                )
-
-                // 底色 + 缓冲层；倍速且非拖动时由经典阶梯彩虹尾迹覆盖已播放段
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .fillMaxWidth(bufferedFraction)
                         .height(shownBarHeight)
                         .clip(RoundedCornerShape(50))
                         .background(Color.White.copy(alpha = 0.24f))
+                )
+                if (!boosted || dragging) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(fraction)
+                            .height(shownBarHeight)
+                            .clip(RoundedCornerShape(50))
+                            .background(BiliFlowTokens.BiliPink)
+                    )
+                }
+            }
+
+            // 仅在真正倍速播放且非拖动时才启动彩虹尾迹动画与加载 Nyan Cat 精灵
+            if (boosted && !dragging) {
+                NyanBoostOverlay(
+                    fraction = fraction,
+                    trackWidthPx = trackWidthPx.toFloat(),
+                    nyanTailHeight = nyanTailHeight,
+                    nyanCatHeight = nyanCatHeight,
+                    nyanLaneHeight = nyanLaneHeight,
+                    modifier = Modifier.align(Alignment.CenterStart)
+                )
+            }
+
+            // 拖动滑块 + 上方时间气泡
+            if (dragging) {
+                Box(
+                    modifier = Modifier.fillMaxWidth(fraction),
+                    contentAlignment = Alignment.CenterEnd
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(bufferedFraction)
-                            .height(shownBarHeight)
-                            .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.24f))
-                    )
-                    if (!boosted || dragging) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(fraction)
-                                .height(shownBarHeight)
-                                .clip(RoundedCornerShape(50))
-                                .background(BiliFlowTokens.BiliPink)
-                        )
-                    }
-                }
-
-                // 倍速播放时的经典阶梯彩虹尾迹：随已播放长度延伸，向左流动
-                if (boosted && !dragging) {
-                    val tailH = with(LocalDensity.current) { nyanTailHeight.toPx() }
-                    Canvas(
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .fillMaxWidth(fraction)
-                            .height(nyanLaneHeight)
-                    ) {
-                        val top = (size.height - tailH) / 2f
-                        drawNyanRainbowTail(flow = nyanFlow.value, tailHeight = tailH, top = top)
-                    }
-                }
-
-                // 倍速播放时的经典 Nyan Cat 6 帧精灵：站在当前进度头部（拖动时让位给白色滑块）
-                if (boosted && !dragging) {
-                    val catHeightPx = with(LocalDensity.current) { nyanCatHeight.toPx() }
-                    val catWidthPx = catHeightPx * (NyanSpriteWidth / NyanSpriteHeight)
-                    NyanCatSprite(
-                        frames = catFrames,
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .offset {
-                                // 精灵 34×21 中猫头中心约在 x=25，令猫头对齐进度头部，
-                                // 左侧阶梯尾巴与 Pop-Tart 自然接上彩虹尾迹
-                                val rawX = trackWidthPx * fraction - catWidthPx * 0.72f
-                                IntOffset(
-                                    rawX.coerceIn(0f, (trackWidthPx - catWidthPx).coerceAtLeast(0f)).roundToInt(),
-                                    0
-                                )
-                            }
-                            .size(width = with(LocalDensity.current) { catWidthPx.toDp() }, height = nyanCatHeight)
+                            .requiredSize(thumbSize)
+                            .clip(CircleShape)
+                            .background(Color.White)
                     )
                 }
-
-                // 拖动滑块：跟随进度位置
-                if (dragging) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth(fraction),
-                        contentAlignment = Alignment.CenterEnd
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .requiredSize(thumbSize)
-                                .clip(CircleShape)
-                                .background(Color.White)
-                        )
-                    }
-
-                    // 上方时间气泡（跟随滑块，边界内收敛）
-                    val bubbleHalf = (bubbleFontSize.value * 1.9f).dp
-                    val bubbleX = (maxWidth * fraction - bubbleHalf)
-                        .coerceIn(0.dp, (maxWidth - bubbleHalf * 2f).coerceAtLeast(0.dp))
-                    Text(
-                        text = formatDuration((fraction * duration).toLong()),
-                        color = Color.White,
-                        fontSize = bubbleFontSize,
-                        fontWeight = FontWeight.Bold,
-                        style = TextStyle(shadow = Shadow(Color.Black.copy(alpha = 0.8f), blurRadius = 6f)),
-                        modifier = Modifier
-                            .offset(x = bubbleX, y = -bubbleOffset)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color.Black.copy(alpha = 0.48f))
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-            }
-
-            Spacer(Modifier.width(w * 0.012f))
-            // 当前时间 / 总时长：固定在轨道右侧，靠右对齐避免拖动时轨道抖动
-            Row(
-                modifier = Modifier.width(timeAreaWidth),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+                val trackMaxWidth = with(density) { trackWidthPx.toDp() }
+                val bubbleHalf = (bubbleFontSize.value * 1.9f).dp
+                val bubbleX = (trackMaxWidth * fraction - bubbleHalf)
+                    .coerceIn(0.dp, (trackMaxWidth - bubbleHalf * 2f).coerceAtLeast(0.dp))
                 Text(
-                    text = formatDuration(positionText),
-                    color = if (dragging) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
-                    fontSize = timeFontSize,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1
-                )
-                Text(
-                    text = " / ${formatDuration(duration)}",
-                    color = BiliFlowTokens.TextMuted,
-                    fontSize = timeFontSize,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1
+                    text = formatDuration((fraction * duration).toLong()),
+                    color = Color.White,
+                    fontSize = bubbleFontSize,
+                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(shadow = Shadow(Color.Black.copy(alpha = 0.8f), blurRadius = 6f)),
+                    modifier = Modifier
+                        .offset(x = bubbleX, y = -bubbleOffset)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black.copy(alpha = 0.48f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
                 )
             }
         }
+
+        Spacer(Modifier.width(w * 0.012f))
+        Row(
+            modifier = Modifier.width(timeAreaWidth),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = formatDuration(positionText),
+                color = if (dragging) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
+                fontSize = timeFontSize,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+            Text(
+                text = " / ${formatDuration(duration)}",
+                color = BiliFlowTokens.TextMuted,
+                fontSize = timeFontSize,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun NyanBoostOverlay(
+    fraction: Float,
+    trackWidthPx: Float,
+    nyanTailHeight: Dp,
+    nyanCatHeight: Dp,
+    nyanLaneHeight: Dp,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val catFrames = remember(context) { loadNyanFrames(context) }
+    val nyanFlow = rememberInfiniteTransition(label = "nyanFlow").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(620, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "nyanFlowShift"
+    )
+    val tailH = with(density) { nyanTailHeight.toPx() }
+    val catHeightPx = with(density) { nyanCatHeight.toPx() }
+    val catWidthPx = catHeightPx * (NyanSpriteWidth / NyanSpriteHeight)
+
+    Box(modifier = modifier.fillMaxWidth().height(nyanLaneHeight), contentAlignment = Alignment.CenterStart) {
+        Canvas(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .fillMaxWidth(fraction)
+                .height(nyanLaneHeight)
+        ) {
+            val top = (size.height - tailH) / 2f
+            drawNyanRainbowTail(flow = nyanFlow.value, tailHeight = tailH, top = top)
+        }
+        NyanCatSprite(
+            frames = catFrames,
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .offset {
+                    val rawX = trackWidthPx * fraction - catWidthPx * 0.72f
+                    IntOffset(
+                        rawX.coerceIn(0f, (trackWidthPx - catWidthPx).coerceAtLeast(0f)).roundToInt(),
+                        0
+                    )
+                }
+                .size(width = with(density) { catWidthPx.toDp() }, height = nyanCatHeight)
+        )
     }
 }
 
@@ -337,11 +375,6 @@ private val NyanRainbowColors = listOf(
 private const val NyanSpriteWidth = 34f
 private const val NyanSpriteHeight = 21f
 
-/**
- * 经典 Nyan Cat 阶梯像素彩虹尾迹：
- * 六条等高色带，每条色带上方 1/3 按 5:3 台阶宽度交替本色与上一条色带颜色（最上层交替透明），
- * 形成原版斜向阶梯边缘；整体随 [flow]（0..1 循环）向左流动，并叠加像素「+」星星。
- */
 private fun DrawScope.drawNyanRainbowTail(flow: Float, tailHeight: Float, top: Float) {
     val w = size.width
     if (w <= 0f || tailHeight <= 0f) return
@@ -355,9 +388,7 @@ private fun DrawScope.drawNyanRainbowTail(flow: Float, tailHeight: Float, top: F
         val y = top + band * bandH
         val own = NyanRainbowColors[band]
         val prev = if (band == 0) Color.Transparent else NyanRainbowColors[band - 1]
-        // 色带下 2/3 为整行实色
         drawRect(own, topLeft = Offset(0f, y + bandH / 3f), size = Size(w, bandH * 2f / 3f + 0.5f))
-        // 色带上 1/3 按台阶交替，形成斜向阶梯
         for (i in firstStep until firstStep + stepCount) {
             val left = i * stepW - shift
             if (left > w) break
@@ -367,7 +398,6 @@ private fun DrawScope.drawNyanRainbowTail(flow: Float, tailHeight: Float, top: F
             }
         }
     }
-    // 经典像素「+」星星：沿尾迹上方 / 下方随时间向左漂移
     val starUnit = (bandH * 0.45f).coerceAtLeast(1.5f)
     for (k in 0 until 3) {
         val p = ((1f - flow) + k * 0.33f) % 1f
@@ -384,7 +414,6 @@ private fun DrawScope.drawPixelStar(x: Float, y: Float, u: Float) {
     drawRect(white, topLeft = Offset(x + u, y + u * 2f), size = Size(u, u))
 }
 
-/** 经典 Nyan Cat 6 帧精灵循环播放（100ms/帧），最近邻采样保持像素锐利。 */
 @Composable
 private fun NyanCatSprite(frames: List<ImageBitmap>, modifier: Modifier = Modifier) {
     var frame by remember { mutableIntStateOf(0) }
@@ -404,7 +433,6 @@ private fun NyanCatSprite(frames: List<ImageBitmap>, modifier: Modifier = Modifi
     }
 }
 
-/** mm:ss，超过一小时用 h:mm:ss，和 B 站控制栏一致。 */
 private fun formatDuration(ms: Long): String {
     val totalSeconds = ms.coerceAtLeast(0L) / 1000L
     val hours = totalSeconds / 3600L

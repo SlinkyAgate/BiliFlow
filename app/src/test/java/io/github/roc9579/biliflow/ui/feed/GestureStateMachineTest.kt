@@ -97,4 +97,52 @@ class GestureStateMachineTest {
         assertEquals(Phase.Idle, machine.phase)
         assertEquals(GestureAction.Ignore, machine.onDoubleTapTimeout())
     }
+
+    @Test
+    fun customPerZoneTapAndLongPressBindingsSupportCleanMode() {
+        val config = GestureConfig(
+            GestureConfig.defaultBindings() + mapOf(
+                GestureSlot.SINGLE_LEFT to GestureBehavior.TOGGLE_CLEAN_MODE,
+                GestureSlot.SINGLE_RIGHT to GestureBehavior.LIKE,
+                GestureSlot.DOUBLE_CENTER to GestureBehavior.TOGGLE_CLEAN_MODE,
+                GestureSlot.DOUBLE_LEFT to GestureBehavior.NONE,
+                GestureSlot.LONG_CENTER to GestureBehavior.TOGGLE_CLEAN_MODE
+            )
+        )
+        val machine = GestureStateMachine(doubleTapTimeoutMs = 250L)
+
+        // 左侧单击（超时）输出绑定行为：开关清爽模式
+        machine.onDown()
+        machine.onFirstUp(timeMs = 1000L, xRatio = 0.12f)
+        assertEquals(GestureBehavior.TOGGLE_CLEAN_MODE, machine.onDoubleTapTimeoutBehavior(config))
+
+        // 右侧单击输出点赞
+        machine.onDown()
+        machine.onFirstUp(timeMs = 2000L, xRatio = 0.88f)
+        assertEquals(GestureBehavior.LIKE, machine.onDoubleTapTimeoutBehavior(config))
+
+        // 中央双击输出开关清爽模式，不触发单击
+        machine.onDown()
+        machine.onFirstUp(timeMs = 3000L, xRatio = 0.5f)
+        assertEquals(GestureBehavior.TOGGLE_CLEAN_MODE, machine.onSecondDownBehavior(0.51f, 3120L, config))
+
+        // 左侧双击设为 NONE，支持跳过 250ms 等待
+        assertEquals(false, config.hasDoubleTapIn(TapZone.LEFT))
+        assertEquals(true, config.hasDoubleTapIn(TapZone.CENTER))
+
+        // 长按分区（三等分）支持绑定清爽模式
+        assertEquals(GestureBehavior.TOGGLE_CLEAN_MODE, config.forLongPress(TapZone.ofThirds(0.5f)))
+        assertEquals(GestureBehavior.SPEED_BOOST, config.forLongPress(TapZone.ofThirds(0.1f)))
+    }
+
+    @Test
+    fun speedBoostIsOnlyAvailableForLongPressSlots() {
+        assertEquals(false, GestureBehavior.SPEED_BOOST in GestureBehavior.optionsFor(GestureSlot.SINGLE_LEFT))
+        assertEquals(false, GestureBehavior.SPEED_BOOST in GestureBehavior.optionsFor(GestureSlot.DOUBLE_CENTER))
+        assertEquals(true, GestureBehavior.SPEED_BOOST in GestureBehavior.optionsFor(GestureSlot.LONG_CENTER))
+        assertEquals(
+            GestureBehavior.TOGGLE_PLAY,
+            GestureBehavior.fromNameOrDefault("UNKNOWN_BEHAVIOR", GestureBehavior.TOGGLE_PLAY)
+        )
+    }
 }

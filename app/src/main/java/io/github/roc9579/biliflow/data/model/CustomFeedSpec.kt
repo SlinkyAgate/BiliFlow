@@ -21,5 +21,19 @@ sealed class CustomFeedSpec(open val label: String) {
 
     data object History : CustomFeedSpec("历史记录")
     data object WatchLater : CustomFeedSpec("稍后再看")
-    data object Favorites : CustomFeedSpec("收藏夹")
+
+    /**
+     * 收藏夹（支持全部创建的收藏夹与收藏/订阅的收藏夹、合集）：
+     * mediaId == 0L 表示入口默认态，由收藏夹页加载全部收藏夹并默认选中首个；
+     * 选定具体收藏夹后携带 mediaId 与 isSeason，刷流翻页与返回卡片页时均锁定该收藏夹。
+     */
+    data class Favorites(
+        val mediaId: Long = 0L,
+        val folderTitle: String = "收藏夹",
+        val isSeason: Boolean = false
+    ) : CustomFeedSpec(folderTitle)
+
+    /** 是否属于侧边栏「个人内容」实时卡片页（不写入本地刷流缓存）。 */
+    val isLibrary: Boolean
+        get() = this is History || this is WatchLater || this is Favorites
 }

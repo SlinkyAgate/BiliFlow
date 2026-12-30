@@ -32,6 +32,12 @@ float sdRoundedBox(float2 p, float2 halfSize, float r) {
 }
 
 float2 lensOffset(float2 fc, float4 rect, float edge, float strength) {
+    if (rect.z <= 0.0 || rect.w <= 0.0) {
+        return float2(0.0, 0.0);
+    }
+    if (fc.x < rect.x || fc.x > rect.x + rect.z || fc.y < rect.y || fc.y > rect.y + rect.w) {
+        return float2(0.0, 0.0);
+    }
     float2 center = rect.xy + rect.zw * 0.5;
     float2 halfSize = rect.zw * 0.5;
     float r = min(halfSize.x, halfSize.y);
@@ -60,7 +66,11 @@ half4 main(float2 fc) {
     offset += lensOffset(fc, rect4, edgeWidth, refractStrength);
     offset += lensOffset(fc, rect5, edgeWidth, refractStrength);
 
-    float len = length(offset);
+    float lenSq = dot(offset, offset);
+    if (lenSq < 0.0001) {
+        return content.eval(fc);
+    }
+    float len = sqrt(lenSq);
     float2 samplePos = fc - offset;
     float2 dir = offset / (len + 0.0001);
     float dispersion = min(len * 0.12, 2.5);
@@ -91,7 +101,10 @@ fun rememberGlassRefractionEffect(
     strengthPx: Float
 ): androidx.compose.ui.graphics.RenderEffect? {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        remember(rects, edgePx, strengthPx) { buildEffect(rects, edgePx, strengthPx) }
+        remember(rects, edgePx, strengthPx) {
+            if (rects.none { it.width > 0f && it.height > 0f }) null
+            else buildEffect(rects, edgePx, strengthPx)
+        }
     } else {
         null
     }

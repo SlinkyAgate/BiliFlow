@@ -92,6 +92,9 @@ object IosMotion {
     /** 收起 / 退出（临界阻尼，响应 0.25s）。 */
     val ExitSpring: SpringSpec<Float> = spring(dampingRatio = DAMPING_EXIT, stiffness = stiffness(RESPONSE_EXIT))
 
+    /** 流畅模式基础补间动画：极短时长标准缓动，无弹簧过冲与多阶段视差。 */
+    val BasicFloatTween = tween<Float>(durationMillis = 150, easing = Standard)
+
     /** 点赞弹跳（欠阻尼，带一点弹性）。 */
     val LikeSpring: SpringSpec<Float> = spring(dampingRatio = 0.46f, stiffness = 520f)
 
@@ -101,13 +104,15 @@ object IosMotion {
     /** 同层内容位移用的弹簧（AnimatedContent 里手动指定方向时使用）。 */
     fun slideOffsetSpec(): SpringSpec<IntOffset> = offsetSpring(DAMPING_TAB, RESPONSE_TAB)
 
-    /** 全屏页右侧整页推入（弹簧，可中途打断并携带当前位置与速度重定向）。 */
-    fun pushEnter(): EnterTransition =
-        slideInHorizontally(animationSpec = offsetSpring(DAMPING_PAGE, RESPONSE_PAGE)) { it }
+    /** 全屏页右侧整页推入（流畅模式退化为基本淡入，免去整屏位移重绘）。 */
+    fun pushEnter(smooth: Boolean = false): EnterTransition =
+        if (smooth) fadeIn(tween(140))
+        else slideInHorizontally(animationSpec = offsetSpring(DAMPING_PAGE, RESPONSE_PAGE)) { it }
 
-    /** iOS 式整页退回：整页保持不透明向右滑出，立即露出下层抽屉 / 刷流，不先淡出成空屏。 */
-    fun pushExit(): ExitTransition =
-        slideOutHorizontally(animationSpec = offsetSpring(DAMPING_PAGE, RESPONSE_PAGE)) { it }
+    /** iOS 式整页退回（流畅模式退化为基本淡出）。 */
+    fun pushExit(smooth: Boolean = false): ExitTransition =
+        if (smooth) fadeOut(tween(120))
+        else slideOutHorizontally(animationSpec = offsetSpring(DAMPING_PAGE, RESPONSE_PAGE)) { it }
 
     /** 同层内容（搜索结果状态）淡入并轻微上移。 */
     fun tabEnter(): EnterTransition =
@@ -117,7 +122,10 @@ object IosMotion {
     fun tabExit(): ExitTransition = fadeOut(tween(160))
 
     /** 抽屉子页（菜单 <-> 设置 / 关于）的推入推出转场。 */
-    fun subPageTransform(forward: Boolean): ContentTransform {
+    fun subPageTransform(forward: Boolean, smooth: Boolean = false): ContentTransform {
+        if (smooth) {
+            return fadeIn(tween(130)) togetherWith fadeOut(tween(110))
+        }
         val enter = slideInHorizontally(animationSpec = offsetSpring(DAMPING_TAB, 0.34f)) {
             if (forward) it / 3 else -it / 3
         } + fadeIn(tween(FADE_MS, easing = Standard))
@@ -127,13 +135,15 @@ object IosMotion {
         return enter togetherWith exit
     }
 
-    /** 评论区 / 底部弹层的弹簧上滑与干脆收起。 */
-    fun sheetEnter(): EnterTransition =
-        slideInVertically(animationSpec = offsetSpring(DAMPING_SHEET, RESPONSE_SHEET)) { it } +
+    /** 评论区 / 底部弹层的弹簧上滑与干脆收起（流畅模式仅保留最基本短时淡入淡出）。 */
+    fun sheetEnter(smooth: Boolean = false): EnterTransition =
+        if (smooth) fadeIn(tween(140))
+        else slideInVertically(animationSpec = offsetSpring(DAMPING_SHEET, RESPONSE_SHEET)) { it } +
             fadeIn(tween(180))
 
-    fun sheetExit(): ExitTransition =
-        slideOutVertically(animationSpec = offsetSpring(DAMPING_EXIT, RESPONSE_EXIT)) { it } +
+    fun sheetExit(smooth: Boolean = false): ExitTransition =
+        if (smooth) fadeOut(tween(120))
+        else slideOutVertically(animationSpec = offsetSpring(DAMPING_EXIT, RESPONSE_EXIT)) { it } +
             fadeOut(tween(200))
 
     /** 苹果动量投射：把释放速度换算为惯性滑行距离（px）。0.998 为普通滚动，0.99 更干脆。 */

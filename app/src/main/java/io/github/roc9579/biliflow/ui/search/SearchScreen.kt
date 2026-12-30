@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import io.github.roc9579.biliflow.ui.components.AppIcons
+import io.github.roc9579.biliflow.ui.components.LocalSmoothMode
 import io.github.roc9579.biliflow.ui.components.VideoCardRow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -243,12 +244,17 @@ fun SearchScreen(
             query.isNotBlank() -> 1
             else -> 0
         }
-        // 搜索页内部状态切换：历史/热搜 -> 输入联想 -> 搜索结果，iOS 式淡入 + 轻微上移
+        val smoothMode = LocalSmoothMode.current
+        // 搜索页内部状态切换：历史/热搜 -> 输入联想 -> 搜索结果
         AnimatedContent(
             targetState = contentMode,
             transitionSpec = {
-                (fadeIn(tween(220)) + slideInVertically(animationSpec = IosMotion.slideOffsetSpec()) { it / 20 }) togetherWith
-                    fadeOut(tween(140))
+                if (smoothMode) {
+                    fadeIn(tween(130)) togetherWith fadeOut(tween(100))
+                } else {
+                    (fadeIn(tween(220)) + slideInVertically(animationSpec = IosMotion.slideOffsetSpec()) { it / 20 }) togetherWith
+                        fadeOut(tween(140))
+                }
             },
             label = "searchContent",
             modifier = Modifier.fillMaxWidth().weight(1f)

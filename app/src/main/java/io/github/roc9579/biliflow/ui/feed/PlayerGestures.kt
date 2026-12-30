@@ -12,28 +12,24 @@ import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 
 /**
- * 播放页统一手势层（横向分区，抖音式）：
- * - 单击：暂停 / 播放（只在双击窗口超时后触发，绝不会被双击打断）
- * - 双击：左 1/4 快退 10s，中央 2/4 打开评论区（不暂停），右 1/4 快进 10s
+ * 播放页统一手势层（支持屏幕左 / 中 / 右区域单击、双击、长按完全自定义）：
+ * - 单击 / 双击：按左 1/4、中央 2/4、右 1/4 查询 [GestureConfig]；若该区域未绑定双击，单击零延迟直出
+ * - 长按：按左 1/3、中央 1/3、右 1/3 查询 [GestureConfig]；绑定 [GestureBehavior.SPEED_BOOST] 时
+ *   触发临时倍速 + 下滑锁定（任意区域均可绑定）；绑定其它行为时直接执行对应自定义操作
  * - 双指捏合：放大 / 缩小画面
- * - 长按左 1/3 或右 1/3：临时把当前播放速度翻倍；长按下滑锁定该倍速（松手后不恢复），
- *   锁定进度随手指实时联动，滑满后未松手又上滑回阈值内即取消锁定
- * - 长按中间 1/3：通过 [onLongPressCenter] 呼出抖音式功能面板
  *
- * 点击与双击的消歧 / 状态迁移全部委托给纯 Kotlin 的 [GestureStateMachine]：
- * 拖动、捏合、长按一律取消待判定点击；VerticalPager 接管普通竖向拖动，
- * 本层只在「已确认属于自己」的手势上 consume 事件，其余放行给父级 pager。
+ * 所有状态读取均通过稳定函数引用完成，`pointerInput(machine)` 不会在滚动或重组时重建。
  */
 internal fun Modifier.playerGestures(
     machine: GestureStateMachine,
-    onAction: (GestureAction) -> Unit,
-    onLongPressStart: () -> Unit,
-    onLongPressEnd: (locked: Boolean) -> Unit,
+    gestureConfig: () -> GestureConfig,
+    onBehavior: (GestureBehavior) -> Unit,
+    onLongPressSpeedStart: () -> Unit,
+    onLongPressSpeedEnd: (locked: Boolean) -> Unit,
     onLockProgress: (Float) -> Unit,
     onZoom: (Float) -> Unit,
     currentZoom: () -> Float,
-    lockThresholdPx: Float,
-    onLongPressCenter: () -> Unit = {}
+    lockThresholdPx: Float
 ): Modifier = pointerInput(machine) {
     val width = size.width.coerceAtLeast(1).toFloat()
     val longPressTimeout = viewConfiguration.longPressTimeoutMillis
@@ -43,10 +39,10 @@ internal fun Modifier.playerGestures(
         machine.reset()
         val down = awaitFirstDown(requireUnconsumed = false)
         machine.onDown()
-        // 按下点的横向比例决定长按分区：左右各 1/3 倍速，中间 1/3 预留功能面板
         val xRatio = (down.position.x / width).coerceIn(0f, 1f)
-        val longPressIsSpeed = xRatio < 1f / 3f || xRatio > 2f / 3f
+        val longPressZone = TapZone.ofThirds(xRatio)
         var longPressFired = false
+        var longPressIsSpeed = false
         var locked = false
         var pinchActive = false
         var pinchStartSpan = 1f
@@ -59,7 +55,6 @@ internal fun Modifier.playerGestures(
         var elapsed = 0L
 
         while (!finished) {
-            // 仍是 tap 候选时，用带超时的等待检测「按住不动」的长按
             val event: PointerEvent? = if (!longPressFired && !pinchActive && tapValid) {
                 val remaining = longPressTimeout - elapsed
                 if (remaining > 0L) {
@@ -75,7 +70,13 @@ internal fun Modifier.playerGestures(
                 longPressFired = true
                 tapValid = false
                 machine.onNonTapGesture()
-                if (longPressIsSpeed) onLongPressStart() else onLongPressCenter()
+                val longBehavior = gestureConfig().forLongPress(longPressZone)
+                longPressIsSpeed = longBehavior == GestureBehavior.SPEED_BOOST
+                when (longBehavior) {
+                    GestureBehavior.SPEED_BOOST -> onLongPressSpeedStart()
+                    GestureBehavior.NONE -> Unit
+                    else -> onBehavior(longBehavior)
+                }
                 continue
             }
 
@@ -90,8 +91,9 @@ internal fun Modifier.playerGestures(
                     machine.onNonTapGesture(pinching = true)
                     if (longPressFired && longPressIsSpeed) {
                         onLockProgress(0f)
-                        onLongPressEnd(locked)
+                        onLongPressSpeedEnd(locked)
                         longPressFired = false
+                        longPressIsSpeed = false
                     }
                     val span = (pressed[0].position - pressed[1].position).getDistance()
                     if (!pinchActive) {
@@ -110,14 +112,14 @@ internal fun Modifier.playerGestures(
                     event.changes.forEach { it.consume() }
                 }
 
-                // 长按中：仅左右 1/3 消费移动并检测下滑锁定；中间 1/3 不触发倍速
+                // 长按中：倍速模式跟踪下滑锁定进度；其它长按行为仅消费事件避免穿透
                 longPressFired -> {
                     val change = event.changes.firstOrNull { it.id == down.id }
                         ?: event.changes.first()
                     if (change.changedToUp()) {
                         if (longPressIsSpeed) {
                             onLockProgress(0f)
-                            onLongPressEnd(locked)
+                            onLongPressSpeedEnd(locked)
                         }
                         change.consume()
                         tapValid = false
@@ -150,48 +152,58 @@ internal fun Modifier.playerGestures(
         }
 
         if (tapValid && upPos != null) {
-            // 第一击挂起等待双击窗口；窗口内第二击输出 OpenComments/Seek 并吞掉单击暂停
-            machine.onFirstUp(SystemClock.uptimeMillis(), xRatio)
-            onAction(waitForSecondTap(machine, slop, width))
+            val config = gestureConfig()
+            val tapZone = TapZone.of(xRatio)
+            if (!config.hasDoubleTapIn(tapZone)) {
+                // 该区域未配置双击行为：零延迟直接执行单击行为
+                machine.reset()
+                val single = config.forSingleTap(tapZone)
+                if (single != GestureBehavior.NONE) onBehavior(single)
+            } else {
+                machine.onFirstUp(SystemClock.uptimeMillis(), xRatio)
+                val behavior = waitForSecondTapBehavior(machine, slop, width, config)
+                if (behavior != GestureBehavior.NONE) onBehavior(behavior)
+            }
         }
         onLockProgress(0f)
     }
 }
 
-/** 等待双击窗口内的第二击；超时才由状态机确认单击暂停。 */
-private suspend fun AwaitPointerEventScope.waitForSecondTap(
+/** 等待双击窗口内的第二击；超时由状态机按第一击区域输出自定义单击行为。 */
+private suspend fun AwaitPointerEventScope.waitForSecondTapBehavior(
     machine: GestureStateMachine,
     slop: Float,
-    width: Float
-): GestureAction {
+    width: Float,
+    config: GestureConfig
+): GestureBehavior {
     val waitMs = machine.remainingDoubleTapWaitMs(SystemClock.uptimeMillis()).coerceAtLeast(1L)
     val result = withTimeoutOrNull(waitMs) {
         var moved = 0f
-        var action: GestureAction? = null
-        while (action == null) {
+        var resolved: GestureBehavior? = null
+        while (resolved == null) {
             val event = awaitPointerEvent()
             for (change in event.changes) {
                 if (change.pressed) moved += (change.position - change.previousPosition).getDistance()
             }
             if (moved > slop) {
                 machine.reset()
-                action = GestureAction.Ignore
+                resolved = GestureBehavior.NONE
             } else {
                 val newDown = event.changes.firstOrNull { it.changedToDown() }
                 if (newDown != null && event.changes.count { it.pressed } == 1) {
-                    // 消费掉第二击，避免 pager 或按钮误响应
                     do {
                         val e = awaitPointerEvent()
                         e.changes.forEach { it.consume() }
                     } while (e.changes.any { it.pressed })
-                    action = machine.onSecondDown(
+                    resolved = machine.onSecondDownBehavior(
                         (newDown.position.x / width).coerceIn(0f, 1f),
-                        SystemClock.uptimeMillis()
+                        SystemClock.uptimeMillis(),
+                        config
                     )
                 }
             }
         }
-        action
+        resolved
     }
-    return result ?: machine.onDoubleTapTimeout()
+    return result ?: machine.onDoubleTapTimeoutBehavior(config)
 }

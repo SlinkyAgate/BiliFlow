@@ -101,6 +101,7 @@ import io.github.roc9579.biliflow.data.FeedRepository
 import io.github.roc9579.biliflow.data.model.CommentItem
 import io.github.roc9579.biliflow.data.model.VideoItem
 import io.github.roc9579.biliflow.ui.components.AppIcons
+import io.github.roc9579.biliflow.ui.components.LocalSmoothMode
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 import io.github.roc9579.biliflow.ui.theme.IosMotion
 import io.github.roc9579.biliflow.ui.theme.IosSheetShape
@@ -638,10 +639,11 @@ fun CommentSheet(
         }
 
         // 面板
+        val smoothMode = LocalSmoothMode.current
         AnimatedVisibility(
             visible = visible,
-            enter = IosMotion.sheetEnter(),
-            exit = IosMotion.sheetExit(),
+            enter = IosMotion.sheetEnter(smoothMode),
+            exit = IosMotion.sheetExit(smoothMode),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()

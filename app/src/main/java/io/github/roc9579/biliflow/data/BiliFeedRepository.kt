@@ -5,6 +5,9 @@ import io.github.roc9579.biliflow.data.model.CommentItem
 import io.github.roc9579.biliflow.data.model.CommentPage
 import io.github.roc9579.biliflow.data.model.CustomFeedSpec
 import io.github.roc9579.biliflow.data.model.DanmakuItem
+import io.github.roc9579.biliflow.data.model.FavoriteFolder
+import io.github.roc9579.biliflow.data.model.mergeFavoriteFolders
+import io.github.roc9579.biliflow.data.model.resolveDefaultFavoriteFolder
 import io.github.roc9579.biliflow.data.model.HotSearchItem
 import io.github.roc9579.biliflow.data.model.InteractionState
 import io.github.roc9579.biliflow.data.model.PagePart
@@ -136,6 +139,7 @@ class BiliFeedRepository(
             commentCount = moduleStat?.optJSONObject("comment")?.optInt("count")
                 ?: stat?.optInt("reply")
                 ?: 0,
+            favoriteCount = stat?.optInt("favorite") ?: 0,
             durationSec = parseDurationText(archive.optString("duration_text"))
         )
     }
@@ -174,6 +178,7 @@ class BiliFeedRepository(
             coverUrl = optString("pic").https(),
             likeCount = stat?.optInt("like") ?: 0,
             commentCount = stat?.optInt("reply") ?: 0,
+            favoriteCount = stat?.optInt("favorite") ?: 0,
             durationSec = optInt("duration")
         )
     }
@@ -183,15 +188,22 @@ class BiliFeedRepository(
         buvid.ensure()
         val cid = if (video.cid > 0L) video.cid else view(video.bvid)?.optLong("cid") ?: 0L
         if (cid <= 0L) return null
-        // qn = 0 为自动：以 720P 请求，最终只取平台本次实际下发的档位
-        val requestedQn = if (qn > 0) qn else 64
+        // qn = 0 为自动（720P）；qn = QUALITY_HIGHEST 为最高画质（请求 4K 标志，最终仅取平台本次实际下发的最高可用流）
+        val wantHighest = qn == SettingsStore.QUALITY_HIGHEST
+        val requestedQn = when {
+            wantHighest -> 120
+            qn > 0 -> qn
+            else -> 64
+        }
+        val requestFourK = wantHighest || requestedQn >= 120
         val params = mapOf(
             "bvid" to video.bvid,
             "cid" to cid.toString(),
             "qn" to requestedQn.toString(),
-            "fnval" to "16",
+            // 16 = DASH；144 = DASH(16) | 4K(128)，不请求冷门杜比/8K 编码保证设备硬解兼容
+            "fnval" to if (requestFourK) "144" else "16",
             "fnver" to "0",
-            "fourk" to "0"
+            "fourk" to if (requestFourK) "1" else "0"
         )
         val json = api.getSigned(BiliEndpoints.PLAYURL, signer.signQuery(params))
         val data = json.optJSONObject("data") ?: return null
@@ -206,7 +218,7 @@ class BiliFeedRepository(
         val options = parseQualities(data)
             .map { it.copy(available = it.qn in availableIds) }
             .ifEmpty { availableIds.sortedDescending().map { defaultQuality(it) } }
-        val targetQn = pickQuality(requestedQn, availableIds)
+        val targetQn = pickQuality(if (wantHighest) SettingsStore.QUALITY_HIGHEST else requestedQn, availableIds)
         val videoUrl = videos?.urlForQuality(targetQn)
         if (!videoUrl.isNullOrEmpty()) {
             return PlayStreams(
@@ -252,15 +264,12 @@ class BiliFeedRepository(
         74 -> "高清 720P60"
         80 -> "高清 1080P"
         112 -> "1080P 高码率"
-        116 -> "超清 4K"
+        116 -> "1080P60"
+        120 -> "超清 4K"
+        125 -> "HDR 真彩"
+        126 -> "杜比视界"
+        127 -> "超清 8K"
         else -> "${qn}P"
-    }
-
-    /** 自动 / 手动切档都只在本次下发的 id 集合里选，绝不请求超出平台允许的流。 */
-    private fun pickQuality(requested: Int, ids: Set<Int>): Int = when {
-        ids.isEmpty() -> requested
-        requested in ids -> requested
-        else -> ids.filter { it <= requested }.maxOrNull() ?: ids.minOrNull() ?: requested
     }
 
     /** 只读弹幕列表：Web 播放器正常访问的公开接口，免登录可用，不涉及任何写操作。 */
@@ -530,6 +539,7 @@ class BiliFeedRepository(
             // 搜索视频结果接口返回顶层 like / review 字段，而非 nested stat 对象
             likeCount = optInt("like").takeIf { it > 0 } ?: stat?.optInt("like") ?: 0,
             commentCount = optInt("review").takeIf { it > 0 } ?: stat?.optInt("reply") ?: 0,
+            favoriteCount = optInt("favorites").takeIf { it > 0 } ?: stat?.optInt("favorite") ?: 0,
             durationSec = parseDurationText(optString("duration"))
         )
     }
@@ -703,19 +713,9 @@ class BiliFeedRepository(
             coined = multiply > 0
         } catch (_: Exception) { }
         try {
-            val mediaId = defaultFavFolder()
-            val aid = if (mediaId > 0L) archiveAid(video) else 0L
-            if (mediaId > 0L && aid > 0L) {
-                val medias = api.get(
-                    BiliEndpoints.FAV_RESOURCES,
-                    mapOf("media_id" to mediaId.toString(), "pn" to "1", "ps" to "40", "platform" to "web")
-                ).optJSONObject("data")?.optJSONArray("medias")
-                if (medias != null) {
-                    faved = (0 until medias.length()).any {
-                        medias.optJSONObject(it)?.optLong("id") == aid
-                    }
-                }
-            }
+            val data = api.get(BiliEndpoints.FAV_VIDEO_FAVOURED, mapOf("aid" to video.bvid))
+                .optJSONObject("data")
+            faved = data?.optBoolean("favoured", false) ?: false
         } catch (_: Exception) { }
         return InteractionState(liked, coined, multiply, faved)
     }
@@ -734,9 +734,12 @@ class BiliFeedRepository(
     private suspend fun defaultFavFolder(): Long {
         val mid = credentials.mid()
         if (mid <= 0L) return 0L
-        val folders = api.get(BiliEndpoints.FAV_FOLDERS, mapOf("up_mid" to mid.toString()))
+        val array = api.get(BiliEndpoints.FAV_FOLDERS, mapOf("up_mid" to mid.toString()))
             .optJSONObject("data")?.optJSONArray("list") ?: return 0L
-        return folders.optJSONObject(0)?.optLong("id") ?: 0L
+        val list = (0 until array.length()).mapNotNull { i ->
+            array.optJSONObject(i)?.toCreatedFavoriteFolder()
+        }
+        return resolveDefaultFavoriteFolder(list)?.id ?: 0L
     }
 
     private suspend fun archiveAid(video: VideoItem): Long =
@@ -744,16 +747,62 @@ class BiliFeedRepository(
 
     override suspend fun favorite(video: VideoItem, add: Boolean): Boolean {
         requireLogin()
-        val aid = archiveAid(video)
         val mediaId = defaultFavFolder()
-        if (aid <= 0L || mediaId <= 0L) return false
-        api.postForm(BiliEndpoints.FAV_DEAL, mapOf(
-            "rid" to aid.toString(),
-            "type" to "2",
-            "add_media_ids" to if (add) mediaId.toString() else "",
-            "del_media_ids" to if (add) "" else mediaId.toString(),
-            "csrf" to credentials.csrf()
-        ))
+        if (mediaId <= 0L) return false
+        return updateFavoriteFolders(
+            video = video,
+            addFolderIds = if (add) listOf(mediaId) else emptyList(),
+            removeFolderIds = if (add) emptyList() else listOf(mediaId)
+        )
+    }
+
+    override suspend fun favoriteFoldersForVideo(video: VideoItem): List<FavoriteFolder> {
+        requireLogin()
+        val mid = credentials.mid()
+        if (mid <= 0L) throw BiliApiException(-101, "收藏夹需要登录后才能使用")
+        val aid = archiveAid(video)
+        val params = buildMap {
+            put("up_mid", mid.toString())
+            if (aid > 0L) {
+                put("rid", aid.toString())
+                put("type", "2")
+            }
+        }
+        val array = api.get(BiliEndpoints.FAV_FOLDERS, params)
+            .optJSONObject("data")?.optJSONArray("list") ?: return emptyList()
+        val list = (0 until array.length()).mapNotNull { i ->
+            array.optJSONObject(i)?.toCreatedFavoriteFolder()
+        }
+        return if (list.isNotEmpty() && list.none { it.isDefault }) {
+            list.mapIndexed { index, folder ->
+                if (index == 0) folder.copy(isDefault = true) else folder
+            }
+        } else {
+            list
+        }
+    }
+
+    override suspend fun updateFavoriteFolders(
+        video: VideoItem,
+        addFolderIds: List<Long>,
+        removeFolderIds: List<Long>
+    ): Boolean {
+        requireLogin()
+        val adds = addFolderIds.filter { it > 0L }.distinct()
+        val dels = removeFolderIds.filter { it > 0L }.distinct()
+        if (adds.isEmpty() && dels.isEmpty()) return true
+        val aid = archiveAid(video)
+        if (aid <= 0L) throw BiliApiException(-400, "无法定位该视频")
+        api.postForm(
+            BiliEndpoints.FAV_DEAL,
+            mapOf(
+                "rid" to aid.toString(),
+                "type" to "2",
+                "add_media_ids" to adds.joinToString(","),
+                "del_media_ids" to dels.joinToString(","),
+                "csrf" to credentials.csrf()
+            )
+        )
         return true
     }
 
@@ -862,7 +911,7 @@ class BiliFeedRepository(
             is CustomFeedSpec.Author -> authorVideos(spec.mid, page, pageSize)
             CustomFeedSpec.History -> history(page, pageSize)
             CustomFeedSpec.WatchLater -> watchLater(page, pageSize)
-            CustomFeedSpec.Favorites -> favorites(page, pageSize)
+            is CustomFeedSpec.Favorites -> favorites(spec, page, pageSize)
             is CustomFeedSpec.Related -> related(VideoItem(id = spec.bvid, bvid = spec.bvid))
         }
     }
@@ -896,6 +945,7 @@ class BiliFeedRepository(
             likeCount = 0,
             // 投稿列表接口（vlist）返回顶层 comment 字段，无 nested stat 对象
             commentCount = optInt("comment").takeIf { it > 0 } ?: stat?.optInt("reply") ?: 0,
+            favoriteCount = stat?.optInt("favorite") ?: 0,
             durationSec = parseDurationText(optString("length"))
         )
     }
@@ -945,6 +995,7 @@ class BiliFeedRepository(
             coverUrl = optString("cover").https(),
             likeCount = stat?.optInt("like") ?: 0,
             commentCount = stat?.optInt("reply") ?: 0,
+            favoriteCount = stat?.optInt("favorite") ?: 0,
             durationSec = optInt("duration")
         )
     }
@@ -960,19 +1011,112 @@ class BiliFeedRepository(
         return if (from >= all.size) emptyList() else all.drop(from).take(pageSize)
     }
 
-    private suspend fun favorites(page: Int, pageSize: Int): List<VideoItem> {
+    override suspend fun favoriteFolders(): List<FavoriteFolder> {
         val mid = credentials.mid()
         if (mid <= 0L) throw BiliApiException(-101, "收藏夹需要登录后才能使用")
-        val folders = api.get(BiliEndpoints.FAV_FOLDERS, mapOf("up_mid" to mid.toString()))
-            .optJSONObject("data")?.optJSONArray("list") ?: return emptyList()
-        val mediaId = folders.optJSONObject(0)?.optLong("id") ?: 0L
+        val created = api.get(BiliEndpoints.FAV_FOLDERS, mapOf("up_mid" to mid.toString()))
+            .optJSONObject("data")?.optJSONArray("list")
+            ?.let { array ->
+                (0 until array.length()).mapNotNull { i ->
+                    array.optJSONObject(i)?.toCreatedFavoriteFolder()
+                }
+            }.orEmpty()
+
+        // 同步拉取「收藏与订阅的收藏夹 / 合集」；该接口失败时不阻断已创建收藏夹的展示
+        val collected = mutableListOf<FavoriteFolder>()
+        try {
+            var pn = 1
+            var hasMore = true
+            while (hasMore && pn <= 5) {
+                val data = api.get(
+                    BiliEndpoints.FAV_COLLECTED,
+                    mapOf(
+                        "up_mid" to mid.toString(),
+                        "pn" to pn.toString(),
+                        "ps" to "20",
+                        "platform" to "web"
+                    )
+                ).optJSONObject("data") ?: break
+                val list = data.optJSONArray("list")
+                if (list == null || list.length() == 0) break
+                for (i in 0 until list.length()) {
+                    list.optJSONObject(i)?.toCollectedFavoriteFolder()?.let { collected += it }
+                }
+                hasMore = data.optBoolean("has_more", false)
+                pn += 1
+            }
+        } catch (_: Exception) { }
+
+        return mergeFavoriteFolders(created, collected)
+    }
+
+    private fun JSONObject.toCreatedFavoriteFolder(): FavoriteFolder? {
+        val id = optLong("id")
+        if (id <= 0L) return null
+        val attr = optInt("attr", 0)
+        return FavoriteFolder(
+            id = id,
+            title = cleanHtml(optString("title")).ifEmpty { "收藏夹" },
+            mediaCount = optInt("media_count", 0).coerceAtLeast(0),
+            isCreated = true,
+            isSeason = false,
+            // 官方 attr 位定义：bit 0 为私密（1 私密 / 0 公开），bit 1 为默认收藏夹（0 默认 / 1 自建）
+            isPrivate = (attr and 1) != 0,
+            isDefault = (attr and 2) == 0,
+            containsVideo = optInt("fav_state", 0) == 1
+        )
+    }
+
+    private fun JSONObject.toCollectedFavoriteFolder(): FavoriteFolder? {
+        val id = optLong("id")
+        if (id <= 0L) return null
+        val type = optInt("type", 11)
+        val upper = optJSONObject("upper")
+        return FavoriteFolder(
+            id = id,
+            title = cleanHtml(optString("title")).ifEmpty { "收藏夹" },
+            mediaCount = optInt("media_count", 0).coerceAtLeast(0),
+            isCreated = false,
+            // B 站收藏与订阅列表中 type=21 为视频合集（season），type=11 为他人收藏夹
+            isSeason = type == 21,
+            author = upper?.optString("name").orEmpty()
+        )
+    }
+
+    private suspend fun favorites(
+        spec: CustomFeedSpec.Favorites,
+        page: Int,
+        pageSize: Int
+    ): List<VideoItem> {
+        val mid = credentials.mid()
+        if (mid <= 0L) throw BiliApiException(-101, "收藏夹需要登录后才能使用")
+        // 官方收藏夹明细接口每页上限为 20，超过会返回参数错误
+        val ps = pageSize.coerceIn(1, 20)
+        if (spec.mediaId > 0L && spec.isSeason) {
+            val data = api.get(
+                BiliEndpoints.FAV_SEASON,
+                mapOf(
+                    "season_id" to spec.mediaId.toString(),
+                    "pn" to page.toString(),
+                    "ps" to ps.toString()
+                )
+            ).optJSONObject("data") ?: return emptyList()
+            val array = data.optJSONArray("medias") ?: return emptyList()
+            val totalCount = data.optJSONObject("info")?.optInt("media_count", 0) ?: 0
+            // 部分合集接口忽略分页直接返回全量，避免第 2 页重复拉取同一批视频
+            if (page > 1 && totalCount > ps && array.length() >= totalCount) return emptyList()
+            return (0 until array.length())
+                .mapNotNull { i -> array.optJSONObject(i)?.toArchiveItem() }
+                .distinctBy { it.id }
+        }
+        val mediaId = if (spec.mediaId > 0L) spec.mediaId else defaultFavFolder()
         if (mediaId <= 0L) return emptyList()
         val array = api.get(
             BiliEndpoints.FAV_RESOURCES,
             mapOf(
                 "media_id" to mediaId.toString(),
                 "pn" to page.toString(),
-                "ps" to pageSize.toString(),
+                "ps" to ps.toString(),
                 "platform" to "web"
             )
         ).optJSONObject("data")?.optJSONArray("medias") ?: return emptyList()
@@ -992,9 +1136,9 @@ class BiliFeedRepository(
         return VideoItem(
             id = bvid,
             bvid = bvid,
-            // 收藏夹接口 medias 项使用顶层 id 表示 aid
+            // 收藏夹接口 medias 项使用顶层 id 表示 aid，cid 位于 ugc.first_cid
             aid = optLong("aid").takeIf { it > 0L } ?: optLong("id"),
-            cid = optLong("cid"),
+            cid = extractArchiveCid(optLong("cid"), optJSONObject("ugc")?.optLong("first_cid") ?: 0L),
             title = cleanHtml(optString("title")),
             author = owner?.optString("name").orEmpty().ifEmpty { "UP 主" },
             authorAvatar = owner?.optString("face").orEmpty().https(),
@@ -1002,11 +1146,12 @@ class BiliFeedRepository(
             coverUrl = optString("pic").ifEmpty { optString("cover") }.https(),
             likeCount = stat?.optInt("like") ?: 0,
             commentCount = stat?.optInt("reply") ?: cntInfo?.optInt("reply") ?: 0,
+            favoriteCount = stat?.optInt("favorite") ?: cntInfo?.optInt("collect") ?: 0,
             durationSec = optInt("duration")
         )
     }
 
-    /** 同一 qn 下可能有多条编码 / 码率不同的流：优先 AVC，其次低带宽，保证兼容与稳定。 */
+    /** 同一 qn 下可能有多条编码 / 码率不同的流：优先 AVC，其次低带宽，并在官方返回的候选 URL 中优先选用高速 upos 节点。 */
     private fun JSONArray.urlForQuality(qn: Int): String? {
         val candidates = (0 until length())
             .mapNotNull { optJSONObject(it) }
@@ -1015,10 +1160,7 @@ class BiliFeedRepository(
             compareBy<JSONObject> { if (it.optInt("codecid", 7) == 7) 0 else 1 }
                 .thenBy { it.optLong("bandwidth", Long.MAX_VALUE) }
         ) ?: return null
-        val url = best.optString("baseUrl").orEmpty().ifEmpty {
-            best.optJSONArray("backupUrl")?.optString(0).orEmpty()
-        }
-        return url.takeIf { it.isNotEmpty() }?.https()
+        return best.preferredStreamUrl()?.https()
     }
 
     private fun JSONArray.lowestBandwidthUrl(): String? {
@@ -1032,10 +1174,18 @@ class BiliFeedRepository(
                 best = item
             }
         }
-        val url = best?.optString("baseUrl").orEmpty().ifEmpty {
-            best?.optJSONArray("backupUrl")?.optString(0).orEmpty()
+        return best?.preferredStreamUrl()?.https()
+    }
+
+    private fun JSONObject.preferredStreamUrl(): String? {
+        val base = optString("baseUrl").ifEmpty { optString("base_url") }
+        val backupArray = optJSONArray("backupUrl") ?: optJSONArray("backup_url")
+        val backups = if (backupArray == null) emptyList() else {
+            (0 until backupArray.length()).mapNotNull { i ->
+                backupArray.optString(i).takeIf { it.isNotBlank() }
+            }
         }
-        return url.takeIf { it.isNotEmpty() }?.https()
+        return pickPreferredStreamUrl(base, backups)
     }
 
     private fun String.https(): String = when {
@@ -1055,4 +1205,37 @@ internal fun extractBgmTitle(raw: String?): String? {
     val inBrackets = Regex("《(.+?)》").find(text)?.groupValues?.getOrNull(1)?.trim()
     return inBrackets?.takeIf { it.isNotEmpty() }
         ?: text.removePrefix("发现").trim().takeIf { it.isNotEmpty() }
+}
+
+/** 收藏夹 / 历史 / 稍后再看稿件条目 cid 提取：顶层 cid 缺失时回退到 ugc.first_cid。 */
+internal fun extractArchiveCid(topLevelCid: Long, ugcFirstCid: Long): Long =
+    if (topLevelCid > 0L) topLevelCid else ugcFirstCid.coerceAtLeast(0L)
+
+/** 自动 / 最高画质 / 手动切档都只在本次下发的 id 集合里选，绝不请求超出平台允许的流。 */
+internal fun pickQuality(requested: Int, ids: Set<Int>): Int = when {
+    ids.isEmpty() -> if (requested == SettingsStore.QUALITY_HIGHEST) 80 else requested
+    requested == SettingsStore.QUALITY_HIGHEST -> ids.maxOrNull() ?: 80
+    requested in ids -> requested
+    else -> ids.filter { it <= requested }.maxOrNull() ?: ids.minOrNull() ?: requested
+}
+
+/**
+ * 从平台本次下发的 baseUrl 与 backupUrls 中择优：
+ * 优先选择官方高速 upos CDN 节点，避开常被限速的 mcdn / pcdn 节点（仅从官方原样返回的 URL 中挑选）。
+ */
+internal fun pickPreferredStreamUrl(baseUrl: String, backupUrls: List<String>): String? {
+    val all = buildList {
+        if (baseUrl.isNotBlank()) add(baseUrl)
+        backupUrls.forEach { if (it.isNotBlank()) add(it) }
+    }
+    if (all.isEmpty()) return null
+    return all.minByOrNull { url ->
+        val host = url.substringAfter("://", url).substringBefore('/').lowercase()
+        val isSlowNode = "mcdn" in host || "pcdn" in host || "szbdyd" in host
+        when {
+            !isSlowNode && "upos-" in host -> 0
+            !isSlowNode -> 1
+            else -> 2
+        }
+    }
 }

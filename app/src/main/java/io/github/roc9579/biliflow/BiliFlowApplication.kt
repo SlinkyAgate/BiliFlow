@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import io.github.roc9579.biliflow.data.remote.BiliApiClient
 import io.github.roc9579.biliflow.data.remote.BiliEndpoints
@@ -37,6 +38,12 @@ class BiliFlowApplication : Application(), SingletonImageLoader.Factory {
             }
             .build()
         return ImageLoader.Builder(context)
+            // 限制图片内存缓存占堆上限 10%，为双槽高清视频播放与预载保留充足 Java 堆空间
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizePercent(context, 0.10)
+                    .build()
+            }
             .components { add(OkHttpNetworkFetcherFactory(callFactory = { callFactory })) }
             .build()
     }

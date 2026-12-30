@@ -23,7 +23,13 @@ val appModule = module {
     single { QrLoginClient(get(), get()) }
     single { AccountSession(get(), get()) }
 
-    single { PlayerController(androidContext()) { get<CredentialStore>().cookieHeader() } }
+    single {
+        PlayerController(
+            context = androidContext(),
+            initialMaxCacheMb = get<SettingsStore>().mediaCacheMaxMb,
+            cookieProvider = { get<CredentialStore>().cookieHeader() }
+        )
+    }
     // M2 默认接真实数据源；示例源保留为离线兜底，由 UI 在异常时切换
     single<FeedRepository> { BiliFeedRepository(get(), get(), get(), get()) }
 }

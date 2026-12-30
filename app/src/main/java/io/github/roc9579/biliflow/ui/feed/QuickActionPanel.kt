@@ -20,6 +20,9 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WatchLater
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -50,10 +53,10 @@ import io.github.roc9579.biliflow.ui.theme.IosSheetShape
 /**
  * 长按画面中间 1/3 弹出的抖音式「更多」网格面板。
  *
- * 与右侧栏重复的点赞、一键三连、关闭弹幕、倍速、视频详情、相关推荐均已移除：
- * 点赞 / 长按点赞一键三连在右侧栏，简介 / 选集 / 相关推荐在左下可展开文案区，
- * 弹幕开关与倍速保留在左下胶囊与右侧栏。这里只保留投币、收藏、稍后再看、
- * 分享、复制、发弹幕、不喜欢、换一批 9 项，采用 3×3 均衡排布。
+ * 与右侧栏重复的点赞、一键三连、关闭弹幕、视频详情、相关推荐均已移除：
+ * 点赞 / 长按点赞一键三连、评论与收藏 / 长按选收藏夹在右侧栏，简介 / 选集 / 相关推荐在左下可展开文案区，
+ * 弹幕开关与画质保留在左下胶囊。这里提供投币、选择收藏夹、倍速切换、稍后再看、
+ * 分享、复制、发弹幕、清爽模式、不喜欢、换一批等常用操作。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,13 +65,17 @@ fun QuickActionPanel(
     bvid: String,
     loggedIn: Boolean,
     interaction: InteractionState,
+    playbackSpeed: Float = 1f,
+    cleanMode: Boolean = false,
     onDismiss: () -> Unit,
     onNotice: (String) -> Unit,
     onCoin: () -> Unit,
     onFavorite: () -> Unit,
+    onCycleSpeed: () -> Unit = {},
     onWatchLater: () -> Unit,
     onShare: () -> Unit,
     onSendDanmaku: () -> Unit,
+    onToggleCleanMode: () -> Unit = {},
     onNotInterested: () -> Unit,
     onRefreshFeed: () -> Unit
 ) {
@@ -95,6 +102,7 @@ fun QuickActionPanel(
         }
     }
 
+    val speedText = "%.2f".format(playbackSpeed).trimEnd('0').trimEnd('.').ifEmpty { "1" }
     val actions = buildList {
         add(ActionItem(
             AppIcons.Coin,
@@ -103,9 +111,15 @@ fun QuickActionPanel(
         ) { onCoin() })
         add(ActionItem(
             if (interaction.faved) AppIcons.StarFilled else AppIcons.StarOutline,
-            if (interaction.faved) "已收藏" else "收藏",
+            if (interaction.faved) "管理收藏" else "选收藏夹",
             if (interaction.faved) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary
         ) { onFavorite() })
+        add(ActionItem(
+            Icons.Filled.Speed,
+            "倍速 ${speedText}x",
+            if (playbackSpeed != 1f) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary,
+            dismissAfterClick = false
+        ) { onCycleSpeed() })
         add(ActionItem(Icons.Filled.WatchLater, "稍后再看") { onWatchLater() })
         add(ActionItem(Icons.Filled.Share, "分享") { systemShare() })
         add(ActionItem(Icons.Filled.ContentCopy, "复制 BV") {
@@ -116,6 +130,11 @@ fun QuickActionPanel(
             else onNotice("该视频暂无链接")
         })
         add(ActionItem(Icons.AutoMirrored.Filled.Send, "发弹幕") { onSendDanmaku() })
+        add(ActionItem(
+            if (cleanMode) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+            if (cleanMode) "退出清爽" else "清爽模式",
+            if (cleanMode) BiliFlowTokens.BiliPink else BiliFlowTokens.TextPrimary
+        ) { onToggleCleanMode() })
         add(ActionItem(AppIcons.ThumbDownOutline, "不喜欢") { onNotInterested() })
         add(ActionItem(Icons.Filled.Refresh, "换一批") { onRefreshFeed() })
     }
@@ -163,7 +182,7 @@ fun QuickActionPanel(
                                     indication = null
                                 ) {
                                     item.onClick()
-                                    onDismiss()
+                                    if (item.dismissAfterClick) onDismiss()
                                 }
                                 .padding(vertical = 12.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
@@ -197,5 +216,6 @@ private data class ActionItem(
     val icon: ImageVector,
     val label: String,
     val tint: Color = BiliFlowTokens.TextPrimary,
+    val dismissAfterClick: Boolean = true,
     val onClick: () -> Unit
 )

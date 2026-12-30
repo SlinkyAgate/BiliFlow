@@ -48,7 +48,7 @@ fun LoadingDots(
         verticalAlignment = Alignment.CenterVertically
     ) {
         repeat(3) { index ->
-            val progress by transition.animateFloat(
+            val progress = transition.animateFloat(
                 initialValue = 0f,
                 targetValue = 1f,
                 animationSpec = infiniteRepeatable(
@@ -65,10 +65,11 @@ fun LoadingDots(
                 modifier = Modifier
                     .size(dotSize)
                     .graphicsLayer {
-                        val scale = 0.62f + 0.52f * progress
+                        val p = progress.value
+                        val scale = 0.62f + 0.52f * p
                         scaleX = scale
                         scaleY = scale
-                        alpha = 0.45f + 0.55f * progress
+                        alpha = 0.45f + 0.55f * p
                     }
                     .clip(CircleShape)
                     .background(color)

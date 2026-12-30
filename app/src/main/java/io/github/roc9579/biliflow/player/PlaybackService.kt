@@ -27,11 +27,16 @@ class PlaybackService : MediaSessionService(), KoinComponent {
         val builder = MediaSession.Builder(this, controller.player)
         if (sessionActivity != null) builder.setSessionActivity(sessionActivity)
         session = builder.build()
+        // 双槽乒乓切页时同步把当前活跃播放器切给 MediaSession，保持系统通知 / 耳机按键一致
+        controller.onActivePlayerChanged = { activePlayer ->
+            session?.player = activePlayer
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onDestroy() {
+        controller.onActivePlayerChanged = null
         // 只释放会话；ExoPlayer 属于 App 级单例，由应用生命周期统一管理
         session?.release()
         session = null

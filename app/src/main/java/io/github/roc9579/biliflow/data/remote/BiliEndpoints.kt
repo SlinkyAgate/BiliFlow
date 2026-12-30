@@ -46,7 +46,10 @@ object BiliEndpoints {
     const val HISTORY_CURSOR = "/x/web-interface/history/cursor"
     const val WATCH_LATER = "/x/v2/history/toview"
     const val FAV_FOLDERS = "/x/v3/fav/folder/created/list-all"
+    const val FAV_COLLECTED = "/x/v3/fav/folder/collected/list"
     const val FAV_RESOURCES = "/x/v3/fav/resource/list"
+    const val FAV_SEASON = "/x/space/fav/season/list"
+    const val FAV_VIDEO_FAVOURED = "/x/v2/fav/video/favoured"
     // M5 互动：点赞状态 / 投币 / 收藏 / 分享 / 稍后再看 / 发弹幕（Web 端公开写接口）
     const val ARCHIVE_HAS_LIKE = "/x/web-interface/archive/has/like"
     const val ARCHIVE_COINED = "/x/web-interface/archive/coined"

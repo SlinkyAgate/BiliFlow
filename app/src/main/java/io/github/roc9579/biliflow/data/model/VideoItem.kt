@@ -12,6 +12,7 @@ data class VideoItem(
     val author: String = "",
     val likeCount: Int = 0,
     val commentCount: Int = 0,
+    val favoriteCount: Int = 0,
     val videoUrl: String = "",
     val localResId: Int? = null,
     val coverUrl: String = "",

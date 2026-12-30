@@ -22,6 +22,7 @@ class SampleFeedRepository : FeedRepository {
             author = "BiliFlow Demo",
             likeCount = 1280,
             commentCount = 42,
+            favoriteCount = 320,
             localResId = R.raw.sample_flower
         ),
         VideoItem(
@@ -30,6 +31,7 @@ class SampleFeedRepository : FeedRepository {
             author = "BiliFlow Demo",
             likeCount = 964,
             commentCount = 31,
+            favoriteCount = 218,
             localResId = R.raw.sample_friday
         ),
         VideoItem(
@@ -38,6 +40,7 @@ class SampleFeedRepository : FeedRepository {
             author = "BiliFlow Demo",
             likeCount = 2310,
             commentCount = 87,
+            favoriteCount = 615,
             localResId = R.raw.sample_flower
         ),
         VideoItem(
@@ -46,6 +49,7 @@ class SampleFeedRepository : FeedRepository {
             author = "BiliFlow Demo",
             likeCount = 745,
             commentCount = 19,
+            favoriteCount = 184,
             localResId = R.raw.sample_friday
         ),
         VideoItem(
@@ -54,6 +58,7 @@ class SampleFeedRepository : FeedRepository {
             author = "BiliFlow Demo",
             likeCount = 5320,
             commentCount = 204,
+            favoriteCount = 1420,
             localResId = R.raw.sample_flower
         )
     )

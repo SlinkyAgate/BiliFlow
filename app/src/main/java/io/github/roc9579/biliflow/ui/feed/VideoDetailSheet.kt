@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import io.github.roc9579.biliflow.data.model.PagePart
 import io.github.roc9579.biliflow.data.model.VideoItem
+import io.github.roc9579.biliflow.ui.components.LocalSmoothMode
 import io.github.roc9579.biliflow.ui.components.VideoCardRow
 import io.github.roc9579.biliflow.ui.theme.BiliFlowTokens
 import io.github.roc9579.biliflow.ui.theme.IosMotion
@@ -232,10 +233,11 @@ fun VideoDetailSheet(
             )
         }
 
+        val smoothMode = LocalSmoothMode.current
         AnimatedVisibility(
             visible = visible,
-            enter = IosMotion.sheetEnter(),
-            exit = IosMotion.sheetExit(),
+            enter = IosMotion.sheetEnter(smoothMode),
+            exit = IosMotion.sheetExit(smoothMode),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()

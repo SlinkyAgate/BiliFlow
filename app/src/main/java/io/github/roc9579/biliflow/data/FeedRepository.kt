@@ -5,6 +5,7 @@ import io.github.roc9579.biliflow.data.model.CommentItem
 import io.github.roc9579.biliflow.data.model.CommentPage
 import io.github.roc9579.biliflow.data.model.CustomFeedSpec
 import io.github.roc9579.biliflow.data.model.DanmakuItem
+import io.github.roc9579.biliflow.data.model.FavoriteFolder
 import io.github.roc9579.biliflow.data.model.HotSearchItem
 import io.github.roc9579.biliflow.data.model.InteractionState
 import io.github.roc9579.biliflow.data.model.PagePart
@@ -26,6 +27,9 @@ interface FeedRepository {
 
     /** 临时来源（搜索结果 / UP 主投稿 / 历史 / 稍后再看 / 收藏夹），按官方返回顺序消费。 */
     suspend fun feedCustom(spec: CustomFeedSpec, page: Int, pageSize: Int = 20): List<VideoItem> = emptyList()
+
+    /** 当前登录账号的全部收藏夹（创建的收藏夹 + 收藏/订阅的收藏夹与合集），按官方返回顺序。 */
+    suspend fun favoriteFolders(): List<FavoriteFolder> = emptyList()
 
     suspend fun comments(video: VideoItem, page: Int = 1, sort: String = "2"): CommentPage = CommentPage(emptyList())
 
@@ -93,6 +97,16 @@ interface FeedRepository {
 
     /** 收藏 / 取消收藏到默认收藏夹。 */
     suspend fun favorite(video: VideoItem, add: Boolean): Boolean = false
+
+    /** 查询当前登录账号创建的收藏夹列表，并附带指定视频是否已存在于各文件夹（fav_state）。 */
+    suspend fun favoriteFoldersForVideo(video: VideoItem): List<FavoriteFolder> = emptyList()
+
+    /** 批量更新指定视频所属的收藏夹（支持同时多选加入与移出）。 */
+    suspend fun updateFavoriteFolders(
+        video: VideoItem,
+        addFolderIds: List<Long>,
+        removeFolderIds: List<Long>
+    ): Boolean = false
 
     /** 一键三连（点赞 + 投 2 币 + 收藏），复用三个公开写接口，不做私有协议。 */
     suspend fun tripleAction(video: VideoItem): Boolean = false
