@@ -54,7 +54,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -159,7 +161,9 @@ fun FeedScreen(
     var activeRepository by remember { mutableStateOf<FeedRepository>(repository) }
     var feedItems by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { feedItems.size })
-    val currentPage = pagerState.settledPage.coerceIn(0, (feedItems.size - 1).coerceAtLeast(0))
+    // 切来源 / 恢复现场时先把「目标页」当作当前页：列表替换与滚动到位之间不会对中间页误触发播放加载
+    var pendingPage by remember { mutableStateOf<Int?>(null) }
+    val currentPage = (pendingPage ?: pagerState.settledPage).coerceIn(0, (feedItems.size - 1).coerceAtLeast(0))
     val currentVideo = feedItems.getOrNull(currentPage)
     var isLoading by remember { mutableStateOf(false) }
     var loadedPage by remember { mutableStateOf(1) }
@@ -209,10 +213,25 @@ fun FeedScreen(
         val target = pendingScrollVideoId ?: return@LaunchedEffect
         val index = feedItems.indexOfFirst { it.id == target }
         if (index >= 0) {
-            pagerState.scrollToPage(index)
+            pendingPage = index
+            try {
+                pagerState.scrollToPage(index)
+            } finally {
+                pendingPage = null
+            }
             pendingScrollVideoId = null
         }
     }
+    /** 每个正式来源上次停留的页索引：推荐 / 关注 / 热门来回切时回到原视频而不是第一条 */
+    val feedIndexMemory = remember { mutableMapOf<FeedKey, Int>() }
+    /** 本次会话看过的视频的播放会话（地址 / 画质 / 精确进度）：滑回或切回来源时直接续播不重新加载 */
+    val playbackMemory = remember { mutableMapOf<String, PlaybackMemory>() }
+    /** 每个视频最近一次离开时的画面帧：返回该视频时作为占位帧，视觉上像从未离开 */
+    val lastFrames = remember { mutableMapOf<String, ImageBitmap>() }
+    /** 从历史 / 稍后再看 / 收藏夹卡片进入刷流时记录入口，返回时先回到卡片页而不是主页 */
+    var libraryReturn by remember { mutableStateOf<CustomFeedSpec?>(null) }
+    /** 用户正在拖动翻页：期间冻结进度记忆，保证记住的进度与抓到的画面帧一致 */
+    var isPagerDragging by remember { mutableStateOf(false) }
     /** 临时刷流来源：搜索结果 / UP 主投稿 / 历史 / 稍后再看 / 收藏夹；null 表示三源正式流。 */
     var customFeed by remember { mutableStateOf<CustomFeedSpec?>(null) }
     /** 顶栏胶囊当前高亮的来源：仅在内容真正切换的那一帧更新，与整页推入同一条弹簧同起同止 */
@@ -238,6 +257,48 @@ fun FeedScreen(
             texture.getBitmap(frameWidth, frameHeight)?.asImageBitmap()
         }.getOrNull()
     }
+
+    /** 记录视频当前播放进度（原地更新，不触发重组）；超过 24 条时淘汰最早的其它视频。 */
+    fun rememberVideoProgress(videoId: String, positionMs: Long, durationMs: Long) {
+        val old = playbackMemory[videoId] ?: PlaybackMemory()
+        playbackMemory[videoId] = old.copy(
+            positionMs = positionMs.coerceAtLeast(0L),
+            durationMs = durationMs.coerceAtLeast(0L)
+        )
+        if (playbackMemory.size > 24) {
+            playbackMemory.keys.firstOrNull { it != videoId }?.let { playbackMemory.remove(it) }
+        }
+    }
+
+    /** 记住某条视频最近一帧画面，作为再次滑回时的占位帧（最多保留 8 条）。 */
+    fun storeLastFrame(videoId: String, frame: ImageBitmap?) {
+        if (frame == null) return
+        lastFrames.remove(videoId)
+        lastFrames[videoId] = frame
+        while (lastFrames.size > 8) lastFrames.remove(lastFrames.keys.first())
+    }
+
+    /** 离开当前视频前保存：精确进度 + 当前画面帧。 */
+    fun saveCurrentVideoSnapshot(video: VideoItem?) {
+        if (video == null) return
+        val player = controller.player
+        rememberVideoProgress(video.id, player.currentPosition, player.duration.takeIf { it > 0L } ?: 0L)
+        storeLastFrame(video.id, captureCurrentFrame())
+    }
+
+    /** 把分页滚到指定页，并在这期间把目标页视为当前页（见 pendingPage）。 */
+    suspend fun scrollPagerTo(index: Int) {
+        pendingPage = index
+        try {
+            pagerState.scrollToPage(index)
+        } finally {
+            pendingPage = null
+        }
+    }
+
+    /** 共享媒体缓存的稳定 key：同一视频 / 分 P / 清晰度的播放地址即使重新解析签名变化，也命中同一份缓存。 */
+    fun streamCacheKey(video: VideoItem, streams: PlayStreams): String =
+        "${video.bvid}_${video.cid}_${streams.currentQn}"
 
     fun currentFeedKey(): FeedKey = customFeed?.let { FeedKey.Custom(it) } ?: FeedKey.Source(source)
 
@@ -266,7 +327,7 @@ fun FeedScreen(
             val list = fetchPage(page)
             if (reset) {
                 feedItems = list.distinctBy { it.id }
-                pagerState.scrollToPage(0)
+                scrollPagerTo(0)
             } else {
                 val seen = feedItems.mapTo(HashSet()) { it.id }
                 feedItems = feedItems + list.filter { it.id !in seen }
@@ -302,6 +363,7 @@ fun FeedScreen(
     /** 进入临时刷流（搜索 / 作者 / 历史 / 稍后再看 / 收藏 / 相关）：记录来源现场，返回时可回到原处。 */
     fun openCustomFeed(spec: CustomFeedSpec, scrollToVideoId: String? = null) {
         if (currentFeedKey() == FeedKey.Custom(spec)) return
+        libraryReturn = null
         pendingScrollVideoId = scrollToVideoId
         pushFeedSnapshot()
         customFeed = spec
@@ -322,17 +384,27 @@ fun FeedScreen(
         pushFeedSnapshot()
         restoringSnapshot = FeedSnapshot(FeedKey.Custom(spec), ordered, loadedPage, index)
         pendingScrollVideoId = null
+        libraryReturn = spec
         customFeed = spec
         showLibrary = null
     }
 
-    /** 从临时刷流返回：按栈逐层回到进入前的来源与滚动位置，而不是一律闪回主页推荐流。 */
+    /** 从临时刷流返回：按栈逐层回到进入前的来源与滚动位置；从个人内容卡片页进入的则先回到该卡片页。 */
     fun popFeedSnapshot() {
-        val target = feedBackStack.lastOrNull() ?: run { customFeed = null; return }
+        val returnToLibrary = libraryReturn
+        libraryReturn = null
+        val target = feedBackStack.lastOrNull()
+        if (target == null) {
+            customFeed = null
+            if (returnToLibrary != null) showLibrary = returnToLibrary
+            return
+        }
         feedBackStack = feedBackStack.dropLast(1)
         restoringSnapshot = target
         customFeed = (target.key as? FeedKey.Custom)?.spec
         source = (target.key as? FeedKey.Source)?.source ?: source
+        // 历史 / 稍后再看 / 收藏夹：返回时先回到入口卡片页（底层同步还原为主页现场，关闭卡片页即回主页）
+        if (returnToLibrary != null) showLibrary = returnToLibrary
     }
 
     fun selectSource(next: FeedSource) {
@@ -356,6 +428,8 @@ fun FeedScreen(
         }
         val key = currentFeedKey()
         val isCustom = customFeed != null
+        // 切换前所在的正式来源键（lastSource / lastWasCustom 还未被覆盖），用于保存离开时的页索引
+        val previousKey: FeedKey? = if (!lastWasCustom) FeedKey.Source(lastSource) else null
         // 切换方向：+1 新页从右侧滑入（更靠右的标签 / 进入临时刷流），-1 从左侧滑入，0 原地刷新
         val direction = when {
             !feedLoadedOnce -> 0
@@ -376,9 +450,7 @@ fun FeedScreen(
             pillSource = source
             feedItems = restore.items
             loadedPage = restore.loadedPage
-            pagerState.scrollToPage(
-                restore.scrollIndex.coerceIn(0, (restore.items.size - 1).coerceAtLeast(0))
-            )
+            scrollPagerTo(restore.scrollIndex.coerceIn(0, (restore.items.size - 1).coerceAtLeast(0)))
             feedEnter.snapTo(0f)
             feedSwitching = false
             return@LaunchedEffect
@@ -408,7 +480,7 @@ fun FeedScreen(
             pillSource = source
             feedCache[key]?.let { cached ->
                 feedItems = cached
-                pagerState.scrollToPage(0)
+                scrollPagerTo(0)
                 loadedPage = 1
             } ?: loadPage(1, reset = true)
             return@LaunchedEffect
@@ -430,21 +502,39 @@ fun FeedScreen(
                 null
             }
             if (list != null) {
+                // 保存旧来源停留页 + 当前视频的精确进度与画面帧，切回来时回到同一视频同一位置
+                previousKey?.let { feedIndexMemory[it] = currentPage }
+                val frame = captureCurrentFrame()
+                prevVideo?.let { prev ->
+                    rememberVideoProgress(
+                        prev.id,
+                        controller.player.currentPosition,
+                        controller.player.duration.takeIf { it > 0L } ?: 0L
+                    )
+                    storeLastFrame(prev.id, frame)
+                }
+                // 回到该来源上次停留的视频（首次进入为第一条）；搜索结果指定了目标视频时优先定位到它
+                val scrollTarget = pendingScrollVideoId
+                    ?.let { id -> list.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
+                val targetIndex = scrollTarget
+                    ?: (if (key is FeedKey.Source) feedIndexMemory[key] else null)
+                        ?.coerceIn(0, (list.size - 1).coerceAtLeast(0))
+                    ?: 0
                 // 关键顺序：先抓当前视频帧 → 新页移到屏外并替换列表（同一帧生效，画面连续）→ 弹簧推入。
                 // 旧页退场后立刻显示的是刚抓到的真实视频帧，不是待下载的封面，因此不会黑闪或卡大图。
-                val frame = captureCurrentFrame()
                 outgoingVideo = prevVideo
                 outgoingFrame = frame
                 showOutgoingBackdrop = frame != null || prevVideo != null
                 feedEnter.snapTo(1f)
                 feedItems = list
                 loadedPage = 1
-                pagerState.scrollToPage(0)
+                scrollPagerTo(targetIndex)
+                pendingScrollVideoId = null
                 notice = null
                 // 胶囊与内容在同一帧开始运动，避免「胶囊先到、内容后到」的割裂感
                 pillSource = source
-                // 首条播放地址异步预解析，不阻塞整页滑入动画
-                val first = list.firstOrNull()
+                // 即将播放的那条（不是列表第一条）若还没解析过地址则异步预解析，不阻塞整页滑入动画
+                val first = list.getOrNull(targetIndex)
                 if (first != null && first.localResId == null && first.bvid.isNotEmpty() &&
                     !prefetchCache.containsKey(first.id)
                 ) {
@@ -643,12 +733,34 @@ fun FeedScreen(
     LaunchedEffect(currentVideo?.id, partCid, activeRepository) {
         val base = currentVideo ?: return@LaunchedEffect
         val video = if (partCid > 0L) base.copy(cid = partCid) else base
-        // 新视频解析 / 缓冲期间立刻改由封面占位，避免新页面继续显示上一条画面
+        // 新视频解析 / 缓冲期间立刻改由占位画面（上次离开的帧或虚化封面）盖住上一条残留画面
         controller.invalidateFirstFrame()
         video.localResId?.let { resId ->
             controller.load(
                 MediaItem.fromUri("android.resource://${context.packageName}/$resId"),
                 speed = playbackSpeed
+            )
+            return@LaunchedEffect
+        }
+        // 本次会话内看过的视频：直接复用上次的播放地址 / 画质与精确进度，
+        // 媒体数据已写入共享缓存，滑回 / 切回来源时无需再请求接口，也不再重新缓冲
+        val memory = if (partCid == 0L) playbackMemory[video.id] else null
+        val remembered = memory?.streams
+        if (remembered != null) {
+            qualityOptions = remembered.qualities
+            currentQn = memory.currentQn.takeIf { it > 0 } ?: remembered.currentQn
+            qualityQn = memory.qualityQn
+            val durationMs = memory.durationMs.takeIf { it > 0L } ?: video.durationSec * 1000L
+            val resumeMs = memory.positionMs.takeIf { pos ->
+                pos > 0L && (durationMs <= 0L || pos < durationMs - 1_500L)
+            } ?: 0L
+            controller.loadStreams(
+                remembered,
+                speed = playbackSpeed,
+                startPositionMs = resumeMs,
+                title = video.title,
+                author = "@${video.author}",
+                cacheKey = streamCacheKey(video, remembered)
             )
             return@LaunchedEffect
         }
@@ -682,8 +794,18 @@ fun FeedScreen(
                 speed = playbackSpeed,
                 startPositionMs = resumeMs,
                 title = video.title,
-                author = "@${video.author}"
+                author = "@${video.author}",
+                cacheKey = streamCacheKey(video, resolved)
             )
+            // 记住这条视频的播放会话（地址 / 画质 / 起始进度），再次滑回直接复用
+            if (partCid == 0L) {
+                playbackMemory[video.id] = PlaybackMemory(
+                    streams = resolved,
+                    positionMs = resumeMs,
+                    qualityQn = qualityQn,
+                    currentQn = resolved.currentQn
+                )
+            }
         } else {
             val message = lastError?.message ?: "无法获取该视频的播放地址"
             notice = message
@@ -709,8 +831,18 @@ fun FeedScreen(
                         speed = playbackSpeed,
                         startPositionMs = progress.positionMs,
                         title = video.title,
-                        author = "@${video.author}"
+                        author = "@${video.author}",
+                        cacheKey = streamCacheKey(video, streams)
                     )
+                    // 同步播放会话记忆：再次滑回该视频时保持手动选择的清晰度与进度
+                    if (partCid == 0L) {
+                        playbackMemory[video.id] = (playbackMemory[video.id] ?: PlaybackMemory()).copy(
+                            streams = streams,
+                            qualityQn = qn,
+                            currentQn = streams.currentQn,
+                            positionMs = progress.positionMs
+                        )
+                    }
                 } else {
                     notice = "无法获取该清晰度的播放地址"
                 }
@@ -780,20 +912,68 @@ fun FeedScreen(
         }
     }
 
-    // M6 预加载：提前解析下一条视频的公开播放地址并缓存，切页时直接起播
+    // M15 预加载：提前解析下一条视频地址并把它开头约 12s 写入共享磁盘缓存，
+    // 滑到下一条时主播放器直接命中缓存秒开；同时保留地址缓存供立即起播。
     LaunchedEffect(currentPage, feedItems, settings.revision, activeRepository) {
-        if (!settings.preloadEnabled) return@LaunchedEffect
-        if (settings.wifiOnlyPreload && !onWifi()) return@LaunchedEffect
-        val next = feedItems.getOrNull(currentPage + 1) ?: return@LaunchedEffect
-        if (next.localResId != null || next.bvid.isEmpty() || prefetchCache.containsKey(next.id)) return@LaunchedEffect
-        try {
-            val streams = activeRepository.resolvePlayback(next, settings.defaultQuality)
-            if (streams != null) {
-                prefetchCache = (prefetchCache + (next.id to streams))
-                    .toList().takeLast(8).toMap()
-            }
+        if (!settings.preloadEnabled) {
+            controller.cancelPreload()
+            return@LaunchedEffect
+        }
+        if (settings.wifiOnlyPreload && !onWifi()) {
+            controller.cancelPreload()
+            return@LaunchedEffect
+        }
+        val next = feedItems.getOrNull(currentPage + 1)
+        if (next == null || next.localResId != null || next.bvid.isEmpty()) {
+            controller.cancelPreload()
+            return@LaunchedEffect
+        }
+        // 下一条已经在播放（极少见）时无需预加载
+        if (next.id == currentVideo?.id) return@LaunchedEffect
+        val streams = prefetchCache[next.id] ?: try {
+            activeRepository.resolvePlayback(next, settings.defaultQuality)
         } catch (e: Exception) {
             // 预加载失败静默忽略，正式切页时仍会重新解析
+            null
+        } ?: return@LaunchedEffect
+        if (!prefetchCache.containsKey(next.id)) {
+            prefetchCache = (prefetchCache + (next.id to streams))
+                .toList().takeLast(8).toMap()
+        }
+        // 实际预加载媒体数据（不只是解析地址）：下一条开头写入共享缓存
+        controller.preload(
+            streams,
+            cacheKey = streamCacheKey(next, streams),
+            title = next.title,
+            author = "@${next.author}"
+        )
+    }
+
+    // 实时记录当前视频的精确进度到播放会话记忆（原地更新，不触发重组），
+    // 滑走 / 切来源后回来可续播到离开时的位置
+    LaunchedEffect(currentVideo?.id, partCid) {
+        val video = currentVideo ?: return@LaunchedEffect
+        if (partCid != 0L) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(250L)
+            if (currentVideo?.id == video.id && partCid == 0L && !isPagerDragging) {
+                val player = controller.player
+                rememberVideoProgress(
+                    video.id,
+                    player.currentPosition,
+                    player.duration.takeIf { it > 0L } ?: 0L
+                )
+            }
+        }
+    }
+
+    // 用户开始拖动翻页 / 自动连播离开的瞬间：保存当前视频进度与画面帧，滑回时以同一帧无感续播
+    val latestVideo by rememberUpdatedState(currentVideo)
+    val latestPartCid by rememberUpdatedState(partCid)
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.isScrollInProgress }.collect { scrolling ->
+            isPagerDragging = scrolling
+            if (scrolling && latestPartCid == 0L) saveCurrentVideoSnapshot(latestVideo)
         }
     }
 
@@ -1155,11 +1335,29 @@ fun FeedScreen(
                                 // 仅在本页视频首帧未就绪时用虚化压暗的氛围占位盖住上一条残留画面，
                                 // 切换过渡期间不再叠清晰大封面
                                 if (!firstFrameReady) {
-                                    VideoPlaceholder(
-                                        video = currentVideo,
-                                        modifier = Modifier.fillMaxSize(),
-                                        soft = true
-                                    )
+                                    // 再次滑回看过的视频：先用上次离开时的画面帧占位（与记忆进度对齐），
+                                    // 缓存命中后迅速接上播放，视觉上像从未离开；首次观看才用虚化封面
+                                    val resumeFrame = currentVideo?.let { lastFrames[it.id] }
+                                    if (resumeFrame != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Color.Black)
+                                        ) {
+                                            Image(
+                                                bitmap = resumeFrame,
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                    } else {
+                                        VideoPlaceholder(
+                                            video = currentVideo,
+                                            modifier = Modifier.fillMaxSize(),
+                                            soft = true
+                                        )
+                                    }
                                 }
                             }
 
@@ -2102,6 +2300,15 @@ private data class FeedSnapshot(
     val items: List<VideoItem>,
     val loadedPage: Int,
     val scrollIndex: Int
+)
+
+/** 本次会话内某条视频的播放现场：再次滑回 / 切回来源时直接复用地址、画质与精确进度，不重新加载。 */
+private data class PlaybackMemory(
+    val streams: PlayStreams? = null,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val qualityQn: Int = 0,
+    val currentQn: Int = 0
 )
 
 /** 倍速档位文字：去掉尾部的 0 与小数点（1f → "1"，0.75f → "0.75"，1.25f → "1.25"）。 */
