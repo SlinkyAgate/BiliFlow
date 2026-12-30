@@ -63,6 +63,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -144,13 +145,16 @@ import kotlin.math.roundToInt
  */
 @Composable
 fun FeedScreen(
-    repository: FeedRepository = koinInject(),
-    controller: PlayerController = koinInject(),
-    settings: SettingsStore = koinInject(),
+    vm: FeedViewModel = viewModel(),
     accountSession: AccountSession = koinInject(),
     credentials: CredentialStore = koinInject(),
     pipMode: Boolean = false
 ) {
+    // 唯一状态与播放器归属在 Activity 作用域 ViewModel；Composable 只读状态、只发事件
+    val repository: FeedRepository = vm.repository
+    val controller: PlayerController = vm.controller
+    val settings: SettingsStore = vm.settings
+    val gestureMachine = remember { GestureStateMachine() }
     val context = LocalContext.current
     fun onWifi(): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -158,7 +162,9 @@ fun FeedScreen(
         val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) } ?: return false
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
     }
-    val playbackState by controller.state.collectAsState()
+    // 显式播放状态机：UI 只读 ViewModel 的 PlayState，不再用组合布尔标志推断播放态
+    val playState by vm.state.collectAsState()
+    val rawPlaybackState by vm.rawState.collectAsState()
     val progress by controller.progress.collectAsState()
     val videoSize by controller.videoSize.collectAsState()
     val firstFrameReady by controller.firstFrameRendered.collectAsState()
@@ -480,8 +486,8 @@ fun FeedScreen(
 
     /**
      * 历史 / 稍后再看 / 收藏夹从侧边栏进入，返回时回到侧边栏菜单，
-     * 与「设置 / 关于」保持同一套层级（从哪里来就回哪里去），而不是直接落回视频流。
-     * 先按搜索页同款 push 弹簧收回卡片页，再唤出抽屉：底层视频流保持原位、不重载、不黑屏。
+     * 与官方 B 站完全一致：抽屉先在卡片页下方展开，卡片页再按搜索页同款 push 弹簧向右收回，
+     * 全程不先露出裸视频流；底层视频流保持原位、不重载、不黑屏。
      */
     fun closeLibraryToDrawer() {
         if (showLibrary == null) {
@@ -489,8 +495,9 @@ fun FeedScreen(
             showDrawer = true
             return
         }
-        showLibrary = null
+        showDrawer = true
         pendingDrawerAfterPush = true
+        showLibrary = null
     }
 
     fun selectSource(next: FeedSource) {
@@ -633,7 +640,7 @@ fun FeedScreen(
                 ) {
                     scope.launch {
                         try {
-                            activeRepository.resolvePlayback(first, settings.defaultQuality)?.let { streams ->
+                            vm.playUrl(first, 0L, settings.defaultQuality)?.let { streams ->
                                 prefetchCache = prefetchCache + (first.id to streams)
                             }
                         } catch (_: Exception) {
@@ -722,23 +729,16 @@ fun FeedScreen(
         animationSpec = IosMotion.PageSpring,
         label = "drawerParallax"
     )
-    // 个人内容卡片页返回：等它与搜索页同款的 push 收回动画基本落定后再打开抽屉，
-    // 避免 pushFraction(-0.30w) 与 drawerFraction(+0.06w) 同时反向拉扯底层视频流
+    // 个人内容卡片页返回抽屉期间：底层刷流视差按抽屉姿态保持，卡片页在其上方滑出；
+    // 卡片页收回落定后清除交接标记（不再延迟弹抽屉，避免先露裸视频流）
     LaunchedEffect(pendingDrawerAfterPush) {
         if (!pendingDrawerAfterPush) return@LaunchedEffect
-        // PageSpring 响应 0.40s，先让卡片页与底层视频流完整收回原位，
-        // 否则抽屉视差(+0.06w)会与卡片页视差(-0.30w)打架，露出黑色空隙
-        delay(360L)
         while (pendingDrawerAfterPush && pushFractionState.value > 0.001f &&
             showLibrary == null && !showSearch && !pipMode
         ) {
             delay(16L)
         }
-        if (pendingDrawerAfterPush && showLibrary == null) {
-            delay(60L)
-            pendingDrawerAfterPush = false
-            showDrawer = true
-        }
+        pendingDrawerAfterPush = false
     }
     // 任一全屏转场 / 滑动 / 评论区形变进行中：暂停较重的 AGSL 折射渲染并冻结玻璃位置采集，
     // 避免转场期间每帧重建 RenderEffect 与频繁重组导致掉帧
@@ -768,11 +768,11 @@ fun FeedScreen(
             overlayFreeze = true
         }
     }
-    LaunchedEffect(obscuresVideo, playbackState) {
+    LaunchedEffect(obscuresVideo, playState) {
         if (obscuresVideo) {
             val player = controller.player
             if (player.isPlaying || player.playWhenReady) player.pause()
-        } else if (overlayFreeze && playbackState == PlaybackState.Playing) {
+        } else if (overlayFreeze && playState is PlayState.Playing) {
             // 用户主动恢复播放、新帧开始渲染后再平滑撤下冻结帧
             kotlinx.coroutines.delay(120L)
             overlayFreeze = false
@@ -804,8 +804,8 @@ fun FeedScreen(
             }
         }
     }
-    LaunchedEffect(playbackState, autoPlayNext, currentPage, feedItems.size, pipMode, pageParts.size, partCid) {
-        if (playbackState is PlaybackState.Ended && autoPlayNext && !pipMode) {
+    LaunchedEffect(rawPlaybackState, autoPlayNext, currentPage, feedItems.size, pipMode, pageParts.size, partCid) {
+        if (rawPlaybackState is PlaybackState.Ended && autoPlayNext && !pipMode) {
             // 分 P 优先：同一 BV 播完当前 P 后自动切下一 P，而不是滑到下一条视频
             val partIndex = if (partCid > 0L) pageParts.indexOfFirst { it.cid == partCid } else 0
             if (pageParts.size > 1 && partIndex in 0 until pageParts.size - 1) {
@@ -899,8 +899,9 @@ fun FeedScreen(
         pageParts = emptyList()
     }
 
-    // 切到新视频或切换分 P 时解析播放地址；不把 source 作为 key，
-    // 避免切换标签但列表尚未替换时对旧视频误触发 invalidateFirstFrame / 重新加载
+    // 切到新视频或切换分 P：只向 ViewModel 发事件；playUrl 解析 / 缓存与
+    // setMediaSource 全在 ViewModel 内完成，切页绝不重建 Player 或 PlayerView。
+    // 不把 source 作为 key，避免切标签但列表尚未替换时误触发重新加载。
     LaunchedEffect(currentVideo?.id, partCid, activeRepository) {
         val base = currentVideo ?: return@LaunchedEffect
         val video = if (partCid > 0L) base.copy(cid = partCid) else base
@@ -911,8 +912,6 @@ fun FeedScreen(
             playbackVideoId = base.id
             return@LaunchedEffect
         }
-        // 立刻标记播放器归属并撤下首帧就绪：新页首帧渲染出来之前始终由占位画面盖住，
-        // 不再出现「上一条已卸载、下一条还没出画面」的黑屏间隙
         playbackVideoId = base.id
         loadedPlaybackKey = playbackKey
         controller.invalidateFirstFrame()
@@ -923,8 +922,7 @@ fun FeedScreen(
             )
             return@LaunchedEffect
         }
-        // 本次会话内看过的视频：直接复用上次的播放地址 / 画质与精确进度，
-        // 媒体数据已写入共享缓存，滑回 / 切回来源时无需再请求接口，也不再重新缓冲
+        // 本次会话内看过的视频：直接复用上次的播放地址 / 画质与精确进度
         val memory = if (partCid == 0L) playbackMemory[video.id] else null
         val remembered = memory?.streams
         if (remembered != null) {
@@ -935,62 +933,55 @@ fun FeedScreen(
             val resumeMs = memory.positionMs.takeIf { pos ->
                 pos > 0L && (durationMs <= 0L || pos < durationMs - 1_500L)
             } ?: 0L
-            controller.loadStreams(
-                remembered,
+            vm.onPageChanged(
+                video = base,
+                partCid = partCid,
                 speed = playbackSpeed,
+                qn = qualityQn,
                 startPositionMs = resumeMs,
+                remembered = remembered,
                 title = video.title,
                 author = "@${video.author}",
-                cacheKey = streamCacheKey(video, remembered)
+                cacheKeyPrefix = "${base.bvid}_${video.cid}"
             )
             return@LaunchedEffect
         }
-        // 命中预加载缓存时直接起播；失败自动重试一次（缓存 URL 可能已过期），减少黑屏
-        var streams: PlayStreams? = null
-        var lastError: Exception? = null
+        // 命中预加载 / ViewModel playUrl 缓存直接起播；失败只换 mediaItem 重试一次
+        var result: PlayLoadResult? = null
         repeat(2) { attempt ->
-            if (streams != null) return@repeat
-            try {
-                streams = prefetchCache[video.id]
-                    ?: activeRepository.resolvePlayback(video, settings.defaultQuality)
-            } catch (e: Exception) {
-                lastError = e
-            }
-            if (streams == null && attempt == 0) {
+            if (result != null) return@repeat
+            result = vm.onPageChanged(
+                video = base,
+                partCid = partCid,
+                speed = playbackSpeed,
+                qn = settings.defaultQuality,
+                startPositionMs = if (partCid > 0L) 0L else settings.savedProgress(base.bvid)
+                    .takeIf { it > 5_000L && (base.durationSec <= 0 || it < base.durationSec * 900L) }
+                    ?: 0L,
+                remembered = prefetchCache[video.id],
+                title = video.title,
+                author = "@${video.author}",
+                cacheKeyPrefix = "${base.bvid}_${video.cid}"
+            )
+            if (result == null && attempt == 0) {
                 prefetchCache = prefetchCache - video.id
                 kotlinx.coroutines.delay(1_200L)
             }
         }
-        val resolved = streams
-        if (resolved != null) {
-            qualityOptions = resolved.qualities
-            currentQn = resolved.currentQn
-            // 本地观看进度续播：只在 5s 之后、且未超过 90% 时长时恢复
-            val saved = settings.savedProgress(video.bvid)
-            val resumeMs = if (partCid > 0L) 0L else saved.takeIf {
-                it > 5_000L && (video.durationSec <= 0 || it < video.durationSec * 900L)
-            } ?: 0L
-            controller.loadStreams(
-                resolved,
-                speed = playbackSpeed,
-                startPositionMs = resumeMs,
-                title = video.title,
-                author = "@${video.author}",
-                cacheKey = streamCacheKey(video, resolved)
-            )
-            // 记住这条视频的播放会话（地址 / 画质 / 起始进度），再次滑回直接复用
+        val loaded = result
+        if (loaded != null) {
+            qualityOptions = loaded.streams.qualities
+            currentQn = loaded.streams.currentQn
             if (partCid == 0L) {
-                playbackMemory[video.id] = PlaybackMemory(
-                    streams = resolved,
-                    positionMs = resumeMs,
+                playbackMemory[base.id] = PlaybackMemory(
+                    streams = loaded.streams,
+                    positionMs = controller.player.currentPosition,
                     qualityQn = qualityQn,
-                    currentQn = resolved.currentQn
+                    currentQn = loaded.streams.currentQn
                 )
             }
         } else {
-            val message = lastError?.message ?: "无法获取该视频的播放地址"
-            notice = message
-            controller.reportLoadError(message)
+            notice = "无法获取该视频的播放地址"
         }
     }
 
@@ -1003,33 +994,30 @@ fun FeedScreen(
         loadedPlaybackKey = "${base.id}_$partCid"
         prefetchCache = prefetchCache - video.id
         scope.launch {
-            try {
-                val streams = activeRepository.resolvePlayback(video, qn)
-                if (streams != null) {
-                    qualityOptions = streams.qualities
-                    currentQn = streams.currentQn
-                    controller.loadStreams(
-                        streams,
-                        speed = playbackSpeed,
-                        startPositionMs = progress.positionMs,
-                        title = video.title,
-                        author = "@${video.author}",
-                        cacheKey = streamCacheKey(video, streams)
+            val loaded = vm.onPageChanged(
+                video = base,
+                partCid = partCid,
+                speed = playbackSpeed,
+                qn = qn,
+                startPositionMs = progress.positionMs,
+                title = video.title,
+                author = "@${video.author}",
+                cacheKeyPrefix = "${base.bvid}_${video.cid}"
+            )
+            if (loaded != null) {
+                qualityOptions = loaded.streams.qualities
+                currentQn = loaded.streams.currentQn
+                // 同步播放会话记忆：再次滑回该视频时保持手动选择的清晰度与进度
+                if (partCid == 0L) {
+                    playbackMemory[base.id] = (playbackMemory[base.id] ?: PlaybackMemory()).copy(
+                        streams = loaded.streams,
+                        qualityQn = qn,
+                        currentQn = loaded.streams.currentQn,
+                        positionMs = progress.positionMs
                     )
-                    // 同步播放会话记忆：再次滑回该视频时保持手动选择的清晰度与进度
-                    if (partCid == 0L) {
-                        playbackMemory[video.id] = (playbackMemory[video.id] ?: PlaybackMemory()).copy(
-                            streams = streams,
-                            qualityQn = qn,
-                            currentQn = streams.currentQn,
-                            positionMs = progress.positionMs
-                        )
-                    }
-                } else {
-                    notice = "无法获取该清晰度的播放地址"
                 }
-            } catch (e: Exception) {
-                notice = e.message ?: "清晰度切换失败"
+            } else {
+                notice = "无法获取该清晰度的播放地址"
             }
         }
     }
@@ -1094,6 +1082,18 @@ fun FeedScreen(
         }
     }
 
+    // ViewModel 事件副作用：双击中央只点赞、不暂停，点赞状态沿用同一套乐观更新与回滚逻辑
+    val latestDoubleTapLike = rememberUpdatedState { videoId: String ->
+        if (currentVideo?.id == videoId && videoId !in likedIds) toggleLike()
+    }
+    LaunchedEffect(Unit) {
+        vm.effects.collect { effect ->
+            when (effect) {
+                is FeedUiEffect.DoubleTapLike -> latestDoubleTapLike.value(effect.videoId)
+            }
+        }
+    }
+
     /** 长按点赞触发的官方一键三连（点赞 + 投 2 币 + 收藏），复用现有登录与错误提示入口。 */
     fun performTriple() {
         val video = currentVideo ?: return
@@ -1146,13 +1146,10 @@ fun FeedScreen(
             controller.cancelPreload()
             return@LaunchedEffect
         }
+        // 步骤6：ViewModel 预取下一页 playUrl（命中缓存不重复请求），再写入媒体预加载池
+        val prefetched = vm.prefetchPlayUrls(nextItems, settings.defaultQuality)
         val requests = nextItems.mapNotNull { next ->
-            val streams = prefetchCache[next.id] ?: try {
-                activeRepository.resolvePlayback(next, settings.defaultQuality)
-            } catch (e: Exception) {
-                // 预加载失败静默忽略，正式切页时仍会重新解析
-                null
-            } ?: return@mapNotNull null
+            val streams = prefetchCache[next.id] ?: prefetched[next.id] ?: return@mapNotNull null
             if (!prefetchCache.containsKey(next.id)) {
                 prefetchCache = (prefetchCache + (next.id to streams))
                     .toList().takeLast(8).toMap()
@@ -1249,9 +1246,9 @@ fun FeedScreen(
     }
 
     // 暂停 / 播完时立即同步一次官方历史进度，避免未满 10s 就切走导致历史记录不同步
-    LaunchedEffect(playbackState, currentVideo?.id) {
+    LaunchedEffect(playState, currentVideo?.id) {
         val video = currentVideo ?: return@LaunchedEffect
-        if (playbackState is PlaybackState.Paused || playbackState is PlaybackState.Ended) {
+        if (playState is PlayState.Paused) {
             val positionMs = controller.player.currentPosition
             if (positionMs > 0L) {
                 if (video.bvid.isNotEmpty()) settings.saveProgress(video.bvid, positionMs)
@@ -1404,26 +1401,11 @@ fun FeedScreen(
             computeCommentLayout(w.value, h.value, videoAspect)
         }
 
-        // 播放页手势层：横向分区——单击暂停，双击左 1/4 快退 / 右 1/4 快进 / 中间 2/4 评论，
-        // 长按左右 1/3 倍速（下滑锁定），中间 1/3 长按预留功能面板
+        // 播放页手势层：纯 Kotlin 状态机消歧，双击点赞绝不误触发单击暂停；
+        // 长按左右 1/3 倍速（下滑锁定），中间 1/3 长按呼出功能面板
         val gestureModifier = Modifier.playerGestures(
-            onTap = { controller.togglePlay() },
-            onDoubleTap = { xRatio ->
-                when {
-                    xRatio < 0.25f -> controller.seekTo(
-                        (controller.player.currentPosition - 10_000L).coerceAtLeast(0L)
-                    )
-                    xRatio > 0.75f -> {
-                        val duration = controller.player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
-                        controller.seekTo((controller.player.currentPosition + 10_000L).coerceAtMost(duration))
-                    }
-                    else -> {
-                        showQualityPicker = false
-                        captionExpanded = false
-                        showComments = true
-                    }
-                }
-            },
+            machine = gestureMachine,
+            onAction = { action -> vm.onGestureAction(action, currentVideo) },
             onLongPressStart = {
                 if (speedLocked) {
                     // 已锁定倍速：再次长按不再翻倍，直接解除锁定并恢复 1 倍速
@@ -1465,10 +1447,13 @@ fun FeedScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val scale = 1f - 0.055f * drawerFraction - 0.035f * pushFraction
+                    // 抽屉与个人内容页交接时以抽屉姿态为准，push 视差权重随抽屉展开衰减到 0，
+                    // 避免 -0.30w 与 +0.06w 同时反向拉扯底层视频流露出黑色空隙
+                    val pushWeight = pushFraction * (1f - drawerFraction)
+                    val scale = 1f - 0.055f * drawerFraction - 0.035f * pushWeight
                     scaleX = scale
                     scaleY = scale
-                    translationX = size.width * (0.06f * drawerFraction - 0.30f * pushFraction)
+                    translationX = size.width * (0.06f * drawerFraction - 0.30f * pushWeight)
                 }
         ) {
         // 切换来源时的旧页冻结底图：直接绘制切换瞬间抓到的真实视频帧（与旧页最后一帧一致），
@@ -1510,8 +1495,90 @@ fun FeedScreen(
             }
         }
 
-        // 1. 分页层直接承载每页画面与每页 UI，由 VerticalPager 原生整页滑动驱动抖音式换页；
-        //    折射层下移到每页的「视频 + 弹幕」内容层，避免把玻璃控件本身卷进 shader 自折射
+        // 步骤2 + 步骤6：全屏唯一 PlayerView 常驻在 Pager 之外，任何翻页 / 切 Tab
+        // 都只复用这一个 TextureView，只 setMediaSource 不重建视图，杜绝 Surface 重建黑屏。
+        // 竖向拖动时跟随 settled 页位移并淡出，由相邻页的封面 / 冻结帧接管，落定后恢复。
+        if (!pipMode) {
+            val dragOffset = pagerState.currentPageOffsetFraction
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .then(
+                        if (refractionEffect != null && visualEffectsIdle) {
+                            Modifier.graphicsLayer(clip = true, renderEffect = refractionEffect)
+                        } else Modifier
+                    )
+                    .graphicsLayer {
+                        translationX = feedDir * feedEnter.value * size.width
+                        translationY = -dragOffset * size.height
+                        alpha = (1f - kotlin.math.abs(dragOffset) * 1.8f).coerceIn(0f, 1f)
+                    }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            if (sheetFraction > 0.001f) {
+                                translationY = size.height * commentLayout.videoLiftFraction * sheetFraction
+                            }
+                        }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(width = fitWidth, height = fitHeight)
+                    ) {
+                        VideoPlayer(
+                            player = controller.player,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = zoom
+                                    scaleY = zoom
+                                },
+                            onTextureView = { playerTexture = it }
+                        )
+                        val settledReady = firstFrameReady && playbackVideoId == currentVideo?.id
+                        if (!settledReady) {
+                            val resumeFrame = currentVideo?.let { lastFrames[it.id] }
+                            if (resumeFrame != null) {
+                                Box(Modifier.fillMaxSize().background(Color.Black)) {
+                                    Image(
+                                        bitmap = resumeFrame,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            } else {
+                                VideoPlaceholder(
+                                    video = currentVideo,
+                                    modifier = Modifier.fillMaxSize(),
+                                    soft = sourceSwitchPlaceholder
+                                )
+                            }
+                        }
+                        // 大页面遮挡期间冻结真实画面帧，抽屉 / 个人内容页退场时不露黑底
+                        if (overlayFreezeAlpha > 0.001f) {
+                            val freezeFrame = currentVideo?.let { lastFrames[it.id] }
+                            if (freezeFrame != null) {
+                                Image(
+                                    bitmap = freezeFrame,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer { alpha = overlayFreezeAlpha }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1. 分页层只承载透明手势区、相邻页封面、弹幕与交互 UI，绝不放 PlayerView
         VerticalPager(
             state = pagerState,
             // 预组合前后相邻页：滑到下一半时那一页的封面 / 冻结帧早已加载好，跟手即见画面
@@ -1526,12 +1593,15 @@ fun FeedScreen(
                     alpha = 1f
                 }
         ) { page ->
+            // 每页用自己的视频数据渲染 UI，随 VerticalPager 整页滑走；
+            // 只有顶栏与系统级覆盖层留在屏幕层不动（抖音式切页观感）。
+            val currentVideo = feedItems.getOrNull(page)
+            val isCurrentPage = page == currentPage
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    // 抖音式「熄灯」黑底：视频区域外不留任何封面 / 首帧，
-                    // 仅顶 / 底部给极弱渐变保证叠加的顶栏与文案可读
-                    .background(Color.Black)
+                    // 当前稳定页透明以透出下方唯一的共享 PlayerView；相邻页用黑底 + 封面接管拖动过程
+                    .background(if (isCurrentPage && !pipMode) Color.Transparent else Color.Black)
                     .background(
                         Brush.verticalGradient(
                             0f to Color.Black.copy(alpha = 0.42f),
@@ -1541,156 +1611,65 @@ fun FeedScreen(
                         )
                     )
             ) {
-                // 每页用自己的视频数据渲染 UI，随 VerticalPager 整页滑走；
-                // 只有顶栏与系统级覆盖层留在屏幕层不动（抖音式切页观感）。
-                val currentVideo = feedItems.getOrNull(page)
-                val isCurrentPage = page == currentPage
-
-                // 折射层只包住「视频画面 + 弹幕」内容层：玻璃控件在其外，
-                // AGSL shader 只折射背后的画面，不会自折射玻璃自身；
-                // 转场 / 滑动 / 评论区形变期间暂停 shader，避免每帧重新合成造成掉帧
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(
-                            if (refractionEffect != null && visualEffectsIdle) {
-                                Modifier.graphicsLayer(clip = true, renderEffect = refractionEffect)
-                            } else Modifier
-                        )
-                ) {
-                    // 单例 PlayerView 始终只在当前稳定页组合，切来源时不搬移、不重建 TextureView；
-                    // PiP 时改由最上层小窗专用容器承载
-                    if (page == pagerState.settledPage && !pipMode) {
+                if (page == pagerState.settledPage && !pipMode) {
+                    // 弹幕区固定在「视频画面顶边之上」的黑边里，4 行完整高度始终不被压扁；
+                    // 评论区 / 详情面板展开时随共享视频画面一起上挤并淡出
+                    val laneHeight = (w * 0.062f).coerceIn(22.dp, 28.dp)
+                    val zoneGap = 6.dp
+                    val zoneHeight = laneHeight * 4
+                    val idealCenterOffset = fitHeight * 0.5f + zoneGap + zoneHeight * 0.5f
+                    val maxCenterOffset = h * 0.5f - h * 0.16f - zoneHeight * 0.5f
+                    val centerOffset = minOf(idealCenterOffset, maxCenterOffset)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                if (sheetFraction > 0.001f) {
+                                    translationY = size.height * commentLayout.videoLiftFraction * sheetFraction
+                                }
+                            }
+                    ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    // 评论区展开时视频上移：底边贴合面板顶边；高视频保持原尺寸，
-                                    // 下方由不透明评论面板自然覆盖，不再把视频缩成小块
-                                    val f = sheetFraction
-                                    if (f > 0.001f) {
-                                        translationY = size.height * commentLayout.videoLiftFraction * f
-                                    }
-                                }
+                                .align(Alignment.Center)
+                                .offset(y = -centerOffset)
+                                .fillMaxWidth()
+                                .height(zoneHeight)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .size(width = fitWidth, height = fitHeight)
-                            ) {
-                                VideoPlayer(
-                                    player = controller.player,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer {
-                                            scaleX = zoom
-                                            scaleY = zoom
-                                        },
-                                    onTextureView = { playerTexture = it }
-                                )
-                                // 首帧真正渲染到 Surface 之前始终盖着占位画面（再次滑回用上次离开的冻结帧，
-                                // 首次观看用已预取的封面），绝不露出未出画面的黑 Surface；
-                                // 来源切换期间用虚化氛围占位，竖向滑动切条用清晰封面保持与拖动时一致
-                                val settledReady = firstFrameReady && playbackVideoId == currentVideo?.id
-                                if (!settledReady) {
-                                    val resumeFrame = currentVideo?.let { lastFrames[it.id] }
-                                    if (resumeFrame != null) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(Color.Black)
-                                        ) {
-                                            Image(
-                                                bitmap = resumeFrame,
-                                                contentDescription = null,
-                                                contentScale = ContentScale.Fit,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        }
-                                    } else {
-                                        VideoPlaceholder(
-                                            video = currentVideo,
-                                            modifier = Modifier.fillMaxSize(),
-                                            soft = sourceSwitchPlaceholder
-                                        )
-                                    }
-                                }
-                                // 大页面遮挡时把离开前的真实帧盖在 TextureView 上，
-                                // 抽屉 / 搜索 / 个人内容页退场后看到的始终是原画面帧，不露黑底
-                                if (overlayFreezeAlpha > 0.001f) {
-                                    val freezeFrame = currentVideo?.let { lastFrames[it.id] }
-                                    if (freezeFrame != null) {
-                                        Image(
-                                            bitmap = freezeFrame,
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .graphicsLayer { alpha = overlayFreezeAlpha }
-                                        )
-                                    }
-                                }
-                            }
-
-                            // 弹幕区固定在「视频画面顶边之上」的黑边里，4 行完整高度始终不被压扁：
-                            // 与画面共用 Center 坐标系。黑边充足时底边贴在画面顶边上方 zoneGap；
-                            // 竖屏长视频黑边不足时区域自动向下扩宽（顶边停在上栏之下、底部落进画面上沿），
-                            // 4 行仍有完整空间；评论区展开时随视频一起淡出。
-                            val laneHeight = (w * 0.062f).coerceIn(22.dp, 28.dp)
-                            val zoneGap = 6.dp
-                            val zoneHeight = laneHeight * 4
-                            // 区域中心相对屏幕中心向上的偏移：理想值让底边贴画面顶边，
-                            // 上限让顶边不高于 h*0.16，不足时自动扩宽
-                            val idealCenterOffset = fitHeight * 0.5f + zoneGap + zoneHeight * 0.5f
-                            val maxCenterOffset = h * 0.5f - h * 0.16f - zoneHeight * 0.5f
-                            val centerOffset = minOf(idealCenterOffset, maxCenterOffset)
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .offset(y = -centerOffset)
-                                    .fillMaxWidth()
-                                    .height(zoneHeight)
-                            ) {
-                                DanmakuLayer(
-                                    items = danmakuItems,
-                                    positionMs = { controller.player.currentPosition },
-                                    enabled = danmakuEnabled,
-                                    lanes = settings.danmakuLines,
-                                    opacity = settings.danmakuOpacity,
-                                    blockLevel = settings.danmakuBlockLevel,
-                                    blockWords = remember(settings.revision) { settings.blockWords() },
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer { alpha = (1f - sheetFraction).coerceIn(0f, 1f) }
-                                )
-                            }
-                        }
-                    } else if (!pipMode) {
-                        // 相邻页（手指拖动过程中滑入的那一页）：直接展示上次离开的冻结帧或已预取的封面，
-                        // 跟手即见该条视频画面，不再是一整页黑底
-                        val frame = currentVideo?.let { lastFrames[it.id] }
-                        if (frame != null) {
-                            Box(
+                            DanmakuLayer(
+                                items = danmakuItems,
+                                positionMs = { controller.player.currentPosition },
+                                enabled = danmakuEnabled,
+                                lanes = settings.danmakuLines,
+                                opacity = settings.danmakuOpacity,
+                                blockLevel = settings.danmakuBlockLevel,
+                                blockWords = remember(settings.revision) { settings.blockWords() },
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(Color.Black)
-                            ) {
-                                Image(
-                                    bitmap = frame,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                        } else {
-                            VideoPlaceholder(
-                                video = currentVideo,
-                                modifier = Modifier.fillMaxSize(),
-                                soft = false
+                                    .graphicsLayer { alpha = (1f - sheetFraction).coerceIn(0f, 1f) }
                             )
                         }
                     }
-
+                } else if (!pipMode) {
+                    // 相邻页（手指拖动过程中滑入的那一页）：直接展示上次离开的冻结帧或已预取的封面，
+                    // 跟手即见该条视频画面，不再是一整页黑底
+                    val frame = currentVideo?.let { lastFrames[it.id] }
+                    if (frame != null) {
+                        Box(Modifier.fillMaxSize().background(Color.Black)) {
+                            Image(
+                                bitmap = frame,
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        VideoPlaceholder(
+                            video = currentVideo,
+                            modifier = Modifier.fillMaxSize(),
+                            soft = false
+                        )
+                    }
                 }
 
                 // 手势层置于本页 UI 之下：UI 控件声明在其后，命中时消费点击不误触暂停
@@ -2155,8 +2134,8 @@ fun FeedScreen(
 
                 if (isCurrentPage) {
                     // 7. 播放状态提示（仅当前页，随页一起滑动）：暂停时中央改为圆形透明玻璃 + 三角播放按钮（可点击恢复）
-                    when (playbackState) {
-                        PlaybackState.Paused -> {
+                    when (playState) {
+                        PlayState.Paused -> {
                             // 圆形玻璃收小、三角图标放大，让图标与底圆的比例更协调
                             val playButtonSize = (w * 0.14f).coerceIn(48.dp, 62.dp)
                             LiquidGlassSurface(
@@ -2175,7 +2154,7 @@ fun FeedScreen(
                                 )
                             }
                         }
-                        PlaybackState.Buffering, PlaybackState.Loading -> {
+                        PlayState.Loading -> {
                             LiquidGlassSurface(
                                 shape = RoundedCornerShape(BiliFlowTokens.CornerMedium),
                                 modifier = Modifier
@@ -2188,8 +2167,8 @@ fun FeedScreen(
                                 )
                             }
                         }
-                        is PlaybackState.Error -> Text(
-                            text = "播放失败：${(playbackState as PlaybackState.Error).message}（点击重试）",
+                        is PlayState.Error -> Text(
+                            text = "播放失败：${(playState as PlayState.Error).msg}（点击重试）",
                             color = MaterialTheme.colorScheme.error,
                             fontSize = 12.sp,
                             modifier = Modifier
@@ -2395,7 +2374,8 @@ fun FeedScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .drawBehind {
-                    drawRect(Color.Black.copy(alpha = 0.22f * pushFraction + 0.16f * drawerFraction))
+                    val pushWeight = pushFraction * (1f - drawerFraction)
+                    drawRect(Color.Black.copy(alpha = 0.22f * pushWeight + 0.16f * drawerFraction))
                 }
         )
         } // end 底层刷流（可缩放 / 视差容器）

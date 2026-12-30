@@ -103,12 +103,11 @@ object IosMotion {
 
     /** 全屏页右侧整页推入（弹簧，可中途打断并携带当前位置与速度重定向）。 */
     fun pushEnter(): EnterTransition =
-        slideInHorizontally(animationSpec = offsetSpring(DAMPING_PAGE, RESPONSE_PAGE)) { it } +
-            fadeIn(tween(FADE_MS, easing = Standard))
+        slideInHorizontally(animationSpec = offsetSpring(DAMPING_PAGE, RESPONSE_PAGE)) { it }
 
+    /** iOS 式整页退回：整页保持不透明向右滑出，立即露出下层抽屉 / 刷流，不先淡出成空屏。 */
     fun pushExit(): ExitTransition =
-        slideOutHorizontally(animationSpec = offsetSpring(DAMPING_PAGE, RESPONSE_PAGE)) { it } +
-            fadeOut(tween(180, easing = Standard))
+        slideOutHorizontally(animationSpec = offsetSpring(DAMPING_PAGE, RESPONSE_PAGE)) { it }
 
     /** 同层内容（搜索结果状态）淡入并轻微上移。 */
     fun tabEnter(): EnterTransition =

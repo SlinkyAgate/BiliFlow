@@ -147,10 +147,18 @@ fun LibraryScreen(
         exit = IosMotion.pushExit(),
         modifier = Modifier
             .fillMaxSize()
-            .background(BiliFlowTokens.Background)
-            .zIndex(2.5f)
+            // 层级高于侧边栏抽屉（3f）：与官方 B 站一致，历史 / 稍后再看 / 收藏夹
+            // 从「我的」右侧推入覆盖抽屉，返回时向右滑出重新露出抽屉
+            .zIndex(4f)
     ) {
-        Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+        // 背景放在 AnimatedVisibility 内容内部：退场时整页连同背景一起向右滑出，
+        // 立即露出下方的抽屉，不出现「内容先消失、纯色背景仍盖住抽屉」的空屏
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(BiliFlowTokens.Background)
+                .statusBarsPadding()
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
